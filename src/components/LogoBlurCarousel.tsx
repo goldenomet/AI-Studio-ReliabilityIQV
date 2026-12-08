@@ -130,9 +130,10 @@ export const LogoBlurCarousel: React.FC = () => {
 
   return (
     <motion.section
+      id="trusted-companies"
       ref={carouselFlowRef}
       style={carouselFlowStyle}
-      className="py-14 md:py-18 relative bg-white/30 dark:bg-white/[0.03] backdrop-blur-2xl backdrop-saturate-150 overflow-hidden border-y border-white/75 dark:border-blue-200/15"
+      className="py-14 md:py-18 relative bg-white/30 dark:bg-white/[0.03] backdrop-blur-2xl backdrop-saturate-150 overflow-hidden border-y border-white/75 dark:border-blue-200/15 scroll-mt-24"
     >
       {/* Header */}
       <div className="max-w-7xl mx-auto px-6 mb-8 text-center relative z-10">

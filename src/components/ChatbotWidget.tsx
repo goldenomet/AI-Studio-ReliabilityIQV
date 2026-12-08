@@ -129,8 +129,10 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
       const token = getGmailAccessToken();
       const res = await fetch('/api/chat', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
@@ -188,8 +190,10 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
       const token = getGmailAccessToken();
       const res = await fetch('/api/lead', {
         method: 'POST',
+        credentials: 'include',
         headers: { 
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({

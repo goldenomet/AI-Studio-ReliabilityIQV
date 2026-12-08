@@ -21,6 +21,7 @@ import FounderToggle from './components/FounderToggle';
 import { FlowSection, PAGE_TRANSITION_PROPS } from './components/SectionFlow';
 import { BlogPage } from './components/BlogPage';
 import { FluidGradientSeparator } from './components/FluidGradientSeparator';
+import { CookieConsent } from './components/CookieConsent';
 
 import rufusImg from './assets/images/Rufus portfolio.jpg';
 import theophilusImg from './assets/images/Theo portfolio.jpg';
@@ -42,8 +43,78 @@ const FOUNDERS = [
   }
 ];
 
+const VALID_PAGES = new Set([
+  'home',
+  'about',
+  'services',
+  'service-branding',
+  'service-development',
+  'service-automation',
+  'service-animation',
+  'service-gis',
+  'service-social',
+  'service-documentation',
+  'trending',
+  'contact',
+  'admin',
+  'blog',
+  'blog-develop',
+  'blog-train',
+  'blog-automate',
+]);
+
+const SECTION_SHORTCUTS: Record<string, { page: string; sectionId: string }> = {
+  'service-booking': { page: 'services', sectionId: 'service-booking' },
+  'services/booking': { page: 'services', sectionId: 'service-booking' },
+  'booking': { page: 'services', sectionId: 'service-booking' },
+  'trusted-companies': { page: 'home', sectionId: 'trusted-companies' },
+  'partners': { page: 'home', sectionId: 'trusted-companies' },
+  'about-overview': { page: 'about', sectionId: 'about-overview' },
+  'why-choose-us': { page: 'about', sectionId: 'why-choose-us' },
+};
+
+function parseRouteFromLocation(): { page: string; sectionId: string | null } {
+  if (typeof window === 'undefined') return { page: 'home', sectionId: null };
+
+  const rawHash = window.location.hash.replace(/^#/, '').trim();
+  const params = new URLSearchParams(window.location.search);
+  const querySection = params.get('section')?.trim() || null;
+
+  if (rawHash) {
+    if (SECTION_SHORTCUTS[rawHash]) {
+      return SECTION_SHORTCUTS[rawHash];
+    }
+
+    const slashIdx = rawHash.indexOf('/');
+    if (slashIdx > 0) {
+      const pagePart = rawHash.slice(0, slashIdx);
+      const sectionPart = rawHash.slice(slashIdx + 1);
+      if (VALID_PAGES.has(pagePart)) {
+        const mappedSection =
+          SECTION_SHORTCUTS[rawHash]?.sectionId ||
+          SECTION_SHORTCUTS[sectionPart]?.sectionId ||
+          sectionPart ||
+          null;
+        return { page: pagePart, sectionId: mappedSection };
+      }
+    }
+
+    if (VALID_PAGES.has(rawHash)) {
+      return { page: rawHash, sectionId: querySection };
+    }
+  }
+
+  if (querySection && SECTION_SHORTCUTS[querySection]) {
+    return SECTION_SHORTCUTS[querySection];
+  }
+
+  return { page: 'home', sectionId: querySection };
+}
+
 export default function App() {
-  const [currentPage, setCurrentPage] = useState('home');
+  const initialRoute = React.useMemo(() => parseRouteFromLocation(), []);
+  const [currentPage, setCurrentPage] = useState(initialRoute.page);
+  const [pendingSection, setPendingSection] = useState<string | null>(initialRoute.sectionId);
   const [loading, setLoading] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -55,27 +126,42 @@ export default function App() {
     return 'light';
   });
 
-  const handlePageChange = (page: string) => {
-    setCurrentPage(page);
-    window.history.pushState(null, '', `#${page}`);
+  const handlePageChange = (pageOrCompound: string) => {
+    const shortcut = SECTION_SHORTCUTS[pageOrCompound];
+    if (shortcut) {
+      setCurrentPage(shortcut.page);
+      setPendingSection(shortcut.sectionId);
+      window.history.pushState(null, '', `#${shortcut.page}/${shortcut.sectionId}`);
+      return;
+    }
+
+    const slashIdx = pageOrCompound.indexOf('/');
+    if (slashIdx > 0) {
+      const pagePart = pageOrCompound.slice(0, slashIdx);
+      const sectionPart = pageOrCompound.slice(slashIdx + 1);
+      if (VALID_PAGES.has(pagePart)) {
+        setCurrentPage(pagePart);
+        setPendingSection(sectionPart || null);
+        window.history.pushState(null, '', `#${pageOrCompound}`);
+        return;
+      }
+    }
+
+    setCurrentPage(VALID_PAGES.has(pageOrCompound) ? pageOrCompound : 'home');
+    setPendingSection(null);
+    window.history.pushState(null, '', `#${pageOrCompound}`);
   };
 
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.replace('#', '');
-      if (hash && hash !== currentPage) {
-        setCurrentPage(hash);
-      }
+      const parsed = parseRouteFromLocation();
+      setCurrentPage(parsed.page);
+      setPendingSection(parsed.sectionId);
     };
-    
-    // Read initial hash
-    if (window.location.hash) {
-      handleHashChange();
-    }
-    
+
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [currentPage]);
+  }, []);
 
   useEffect(() => {
     if (loading) {
@@ -108,8 +194,36 @@ export default function App() {
   };
 
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [currentPage]);
+    if (loading) return;
+
+    if (!pendingSection) {
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const tryScrollToSection = () => {
+      const target = document.getElementById(pendingSection);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setPendingSection(null);
+        return;
+      }
+      attempts += 1;
+      if (attempts < 12) {
+        timer = setTimeout(tryScrollToSection, 120);
+      } else {
+        setPendingSection(null);
+      }
+    };
+
+    timer = setTimeout(tryScrollToSection, 260);
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [currentPage, pendingSection, loading]);
 
   const renderPage = () => {
     switch (currentPage) {
@@ -195,7 +309,7 @@ export default function App() {
             </FlowSection>
             
             <FluidGradientSeparator variant="horizon" />
-            <FlowSection className="w-full pt-20 pb-12 md:pt-28 md:pb-16 px-6 bg-transparent relative z-10 flex flex-col items-center transition-colors duration-500">
+            <FlowSection id="about-overview" className="w-full pt-20 pb-12 md:pt-28 md:pb-16 px-6 bg-transparent relative z-10 flex flex-col items-center transition-colors duration-500 scroll-mt-24">
                <div className="max-w-5xl mx-auto frosted-panel-elevated rounded-[36px] p-8 md:p-12 relative overflow-hidden">
                  <div className="absolute inset-0 glass-reflection" />
                  <div className="relative z-10">
@@ -219,7 +333,7 @@ export default function App() {
             
             <FluidGradientSeparator variant="aurora" intensity="medium" />
             {/* Motion Path Section */}
-            <FlowSection mode="fade" className="w-full bg-transparent transition-colors duration-500 relative z-10">
+            <FlowSection id="why-choose-us" mode="fade" className="w-full bg-transparent transition-colors duration-500 relative z-10 scroll-mt-24">
               <ScrollPath onNavigate={handlePageChange} />
             </FlowSection>
           </motion.div>
@@ -323,6 +437,7 @@ export default function App() {
         <WhatsAppWidget isMenuOpen={isMobileMenuOpen} />
         <ChatbotWidget isMenuOpen={isMobileMenuOpen} />
         <WelcomeVideoWidget isMenuOpen={isMobileMenuOpen} />
+        <CookieConsent />
       </div>
     </>
   );

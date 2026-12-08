@@ -435,8 +435,10 @@ export const ContactSection = () => {
       // 2. Post to backend `/api/lead`
       const leadResponse = await fetch("/api/lead", {
         method: "POST",
+        credentials: "include",
         headers: { 
           "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
           ...(token ? { "Authorization": `Bearer ${token}` } : {})
         },
         body: JSON.stringify({

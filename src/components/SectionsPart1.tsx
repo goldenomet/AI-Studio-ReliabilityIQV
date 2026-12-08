@@ -337,15 +337,17 @@ export const HeroSection = ({ onNavigate }: { onNavigate: (p: string) => void })
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3.5 mt-6">
-              <button
-                onClick={() => onNavigate(currentService.page)}
+              <a
+                href="https://riq-payroll-landing.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="swimtopia-pill-btn group !py-2.5 !px-5 text-sm"
               >
                 <span className="swimtopia-pill-badge">
                   <ChevronRight size={14} strokeWidth={2.5} />
                 </span>
-                <span>News Room</span>
-              </button>
+                <span>HR Desk</span>
+              </a>
 
               <button
                 onClick={() => onNavigate('contact')}

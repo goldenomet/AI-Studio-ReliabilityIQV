@@ -118,17 +118,19 @@ export const PAGE_TRANSITION_PROPS = {
 interface SectionFlowProps extends Omit<UseSectionFlowOptions, 'externalRef'> {
   children: React.ReactNode;
   className?: string;
+  id?: string;
 }
 
 export const SectionFlow: React.FC<SectionFlowProps> = ({
   children,
   className = '',
+  id,
   ...options
 }) => {
   const { ref, style } = useSectionFlow<HTMLDivElement>(options);
 
   return (
-    <motion.div ref={ref} style={style} className={className}>
+    <motion.div ref={ref} id={id} style={style} className={className}>
       {children}
     </motion.div>
   );
@@ -137,12 +139,13 @@ export const SectionFlow: React.FC<SectionFlowProps> = ({
 export const FlowSection: React.FC<SectionFlowProps> = ({
   children,
   className = '',
+  id,
   ...options
 }) => {
   const { ref, style } = useSectionFlow<HTMLElement>(options);
 
   return (
-    <motion.section ref={ref} style={style} className={className}>
+    <motion.section ref={ref} id={id} style={style} className={className}>
       {children}
     </motion.section>
   );

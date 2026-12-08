@@ -112,8 +112,11 @@ export const sendFormSubmissionViaGmail = async (
   submission: FormSubmissionPayload,
   recipientEmail?: string
 ) => {
-  const targetRecipient = recipientEmail || 'info@reliabilityiqventures.com';
-  const emailSubject = submission.subject || `[ReliabilityIQ] New Form Submission: ${submission.service || 'General Inquiry'}`;
+  const sanitizeMimeHeader = (val: string) => val.replace(/[\r\n\0]+/g, ' ').trim();
+  const targetRecipient = sanitizeMimeHeader(recipientEmail || 'info@reliabilityiqventures.com');
+  const emailSubject = sanitizeMimeHeader(
+    submission.subject || `[ReliabilityIQ] New Form Submission: ${submission.service || 'General Inquiry'}`
+  );
   
   const bodyText = [
     `NEW FORM SUBMISSION RECEIVED`,

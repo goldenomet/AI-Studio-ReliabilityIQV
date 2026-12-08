@@ -11,6 +11,7 @@ import {
   Calendar,
   Clock,
   Globe,
+  Link2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSectionFlow } from './SectionFlow';
@@ -172,6 +173,18 @@ export const EngineeredServicesSection = ({
   const [formError, setFormError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [bookingConfirmed, setBookingConfirmed] = useState<boolean>(false);
+  const [linkCopied, setLinkCopied] = useState<boolean>(false);
+
+  const handleCopySectionLink = async () => {
+    const shareUrl = `${window.location.origin}/#services/service-booking`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2400);
+    } catch {
+      window.location.hash = 'services/service-booking';
+    }
+  };
 
   const selectedService =
     SERVICE_OPTIONS.find((s) => s.id === selectedServiceId) || SERVICE_OPTIONS[0];
@@ -259,7 +272,11 @@ export const EngineeredServicesSection = ({
     try {
       await fetch('/api/lead', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           name: details.name.trim(),
           email: details.email.trim(),
@@ -278,9 +295,10 @@ export const EngineeredServicesSection = ({
 
   return (
     <motion.section
+      id="service-booking"
       ref={sectionFlowRef}
       style={sectionFlowStyle}
-      className="relative bg-transparent py-20 md:py-24 px-4 sm:px-6 text-text-primary transition-colors duration-500 overflow-hidden border-t border-border-subtle"
+      className="relative bg-transparent py-20 md:py-24 px-4 sm:px-6 text-text-primary transition-colors duration-500 overflow-hidden border-t border-border-subtle scroll-mt-24"
     >
       {/* Subtle Ambient Light Pools */}
       <div className="absolute top-12 left-1/4 w-[460px] h-[460px] bg-white/60 dark:bg-blue-500/10 blur-[130px] rounded-full pointer-events-none" />
@@ -290,9 +308,20 @@ export const EngineeredServicesSection = ({
         <form onSubmit={handleBookNow} className="space-y-11">
           {/* 1. Select Service */}
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-accent tracking-tight mb-5">
-              Select Service
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+              <h2 className="text-xl sm:text-2xl font-bold text-accent tracking-tight">
+                Select Service
+              </h2>
+              <button
+                type="button"
+                onClick={handleCopySectionLink}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full frosted-panel liquid-hover-sheen text-xs font-medium text-text-secondary hover:text-accent transition-colors cursor-pointer"
+                title="Copy direct link to this booking section"
+              >
+                {linkCopied ? <Check size={13} className="text-emerald-500" /> : <Link2 size={13} className="text-accent" />}
+                <span>{linkCopied ? 'Section link copied!' : 'Copy direct link'}</span>
+              </button>
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" role="radiogroup" aria-label="Select Service">
               {SERVICE_OPTIONS.map((service, idx) => {
