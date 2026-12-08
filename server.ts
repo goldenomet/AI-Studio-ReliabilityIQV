@@ -17,6 +17,7 @@ const COOKIE_ADMIN = "riq_admin_session";
 // In-memory scrypt hash when ADMIN_PASSCODE env var is not configured
 let bootstrappedAdminHash: string | null = null;
 let lastMailDiagnostic: string | null = null;
+let smtpAuthFailureCache: { fingerprint: string; diagnostic: string } | null = null;
 
 interface CookiePreferences {
   necessary: true;
@@ -301,6 +302,35 @@ const isValidPhone = (value?: string) => {
   return digits.length >= 7 && digits.length <= 18;
 };
 
+function stripWrappingQuotes(value?: string): string {
+  const trimmed = (value || "").trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function normalizeSmtpCredentials(): {
+  user: string;
+  pass: string;
+  fingerprint: string;
+} {
+  const user = stripWrappingQuotes(process.env.COMPANY_EMAIL_USER);
+  let pass = stripWrappingQuotes(process.env.COMPANY_EMAIL_PASS);
+  // Normalize space- or hyphen-grouped 16-character Gmail App Passwords (e.g. "abcd efgh ijkl mnop")
+  if (/^[a-z]{4}(?:[\s-]+[a-z]{4}){3}$/i.test(pass)) {
+    pass = pass.replace(/[\s-]+/g, "");
+  }
+  const fingerprint =
+    user && pass
+      ? crypto.createHash("sha256").update(`${user}\0${pass}`, "utf8").digest("hex")
+      : "";
+  return { user, pass, fingerprint };
+}
+
 function isPlaceholderMailConfig(user?: string, pass?: string): boolean {
   if (!user || !pass) return true;
   const u = user.trim().toLowerCase();
@@ -308,6 +338,7 @@ function isPlaceholderMailConfig(user?: string, pass?: string): boolean {
   return (
     !u ||
     !p ||
+    !isValidEmail(u) ||
     u === "your_company_email@gmail.com" ||
     p === "your_app_password" ||
     p === "my_app_password"
@@ -319,10 +350,10 @@ function formatSafeSmtpDiagnostic(err: any): string {
   const responseCode = Number(err?.responseCode || 0);
   const msg = String(err?.message || "").toLowerCase();
   if (responseCode === 535 || code === "EAUTH" || msg.includes("username and password not accepted") || msg.includes("invalid login")) {
-    return "SMTP authentication failed (535). Please update COMPANY_EMAIL_PASS in Settings > Secrets with a valid 16-character Gmail App Password for COMPANY_EMAIL_USER.";
+    return "Automated SMTP login was rejected by Gmail (535). Replace COMPANY_EMAIL_PASS in Settings > Secrets with a valid 16-character Gmail App Password for COMPANY_EMAIL_USER, or click Sign in with Google to send via Gmail.";
   }
   if (code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ESOCKET") {
-    return `SMTP connection blocked or unreachable (${code}). Sign in with Google Workspace in the Admin dashboard to dispatch emails via the Gmail API.`;
+    return `SMTP connection blocked or unreachable (${code}). Sign in with Google Workspace to dispatch emails via the Gmail API.`;
   }
   return `SMTP dispatch error${code ? ` (${code})` : ""}: check COMPANY_EMAIL_USER and COMPANY_EMAIL_PASS in Settings > Secrets.`;
 }
@@ -555,59 +586,69 @@ async function dispatchLeadRecord({
   }
 
   // 2. Server SMTP (Nodemailer) dispatch for Admin notification + Client Acknowledgment Letter
-  const smtpUser = process.env.COMPANY_EMAIL_USER?.trim();
-  const smtpPass = process.env.COMPANY_EMAIL_PASS?.trim();
+  const { user: smtpUser, pass: smtpPass, fingerprint: smtpFingerprint } = normalizeSmtpCredentials();
   if (!isPlaceholderMailConfig(smtpUser, smtpPass) && (!emailSent || (cleanEmail && isValidEmail(cleanEmail) && !acknowledgmentSent))) {
-    try {
-      const transporter = nodemailer.createTransport({
-        service: "gmail",
-        auth: {
-          user: smtpUser,
-          pass: smtpPass,
-        },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 12000,
-      });
-
-      const adminRecipients = Array.from(
-        new Set(
-          ["info@reliabilityiqventures.com", ...(isValidEmail(smtpUser) ? [smtpUser!] : [])]
-        )
-      ).join(", ");
-
-      if (!emailSent) {
-        await transporter.sendMail({
-          from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
-          to: adminRecipients,
-          replyTo: isValidEmail(cleanEmail) ? cleanEmail : undefined,
-          subject: sanitizeHeaderText(`[ReliabilityIQ ${source === "chat" ? "AI Lead" : "Inquiry"}] ${contactName} (${referenceId})`, 200),
-          text: `You have received a new lead (${source})!\n\nReference ID: ${referenceId}\nName: ${contactName}\nContact: ${contactIdentifier}\nService: ${serviceName}\n${
-            cleanBookingDateLabel && cleanBookingTime
-              ? `Requested Slot: ${cleanBookingDateLabel} at ${cleanBookingTime} (${cleanBookingTimezone || "UTC"})\n`
-              : ""
-          }\nDetails:\n${formDetails}`,
-        });
-        emailSent = true;
-      }
-
-      if (cleanEmail && isValidEmail(cleanEmail) && !acknowledgmentSent) {
-        await transporter.sendMail({
-          from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
-          to: cleanEmail,
-          replyTo: "info@reliabilityiqventures.com",
-          subject: acknowledgmentLetter.subject,
-          text: acknowledgmentLetter.plainText,
-          html: acknowledgmentLetter.html,
-        });
-        acknowledgmentSent = true;
-      }
-      emailDiagnostic = null;
-      lastMailDiagnostic = null;
-    } catch (e: any) {
-      emailDiagnostic = formatSafeSmtpDiagnostic(e);
+    if (smtpAuthFailureCache && smtpAuthFailureCache.fingerprint === smtpFingerprint) {
+      emailDiagnostic = smtpAuthFailureCache.diagnostic;
       lastMailDiagnostic = emailDiagnostic;
-      console.warn("SMTP email dispatch failed:", e?.code || "", e?.responseCode || "", e?.message || e);
+    } else {
+      try {
+        const transporter = nodemailer.createTransport({
+          service: "gmail",
+          auth: {
+            user: smtpUser,
+            pass: smtpPass,
+          },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 12000,
+        });
+
+        const adminRecipients = Array.from(
+          new Set(
+            ["info@reliabilityiqventures.com", ...(isValidEmail(smtpUser) ? [smtpUser] : [])]
+          )
+        ).join(", ");
+
+        if (!emailSent) {
+          await transporter.sendMail({
+            from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
+            to: adminRecipients,
+            replyTo: isValidEmail(cleanEmail) ? cleanEmail : undefined,
+            subject: sanitizeHeaderText(`[ReliabilityIQ ${source === "chat" ? "AI Lead" : "Inquiry"}] ${contactName} (${referenceId})`, 200),
+            text: `You have received a new lead (${source})!\n\nReference ID: ${referenceId}\nName: ${contactName}\nContact: ${contactIdentifier}\nService: ${serviceName}\n${
+              cleanBookingDateLabel && cleanBookingTime
+                ? `Requested Slot: ${cleanBookingDateLabel} at ${cleanBookingTime} (${cleanBookingTimezone || "UTC"})\n`
+                : ""
+            }\nDetails:\n${formDetails}`,
+          });
+          emailSent = true;
+        }
+
+        if (cleanEmail && isValidEmail(cleanEmail) && !acknowledgmentSent) {
+          await transporter.sendMail({
+            from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
+            to: cleanEmail,
+            replyTo: "info@reliabilityiqventures.com",
+            subject: acknowledgmentLetter.subject,
+            text: acknowledgmentLetter.plainText,
+            html: acknowledgmentLetter.html,
+          });
+          acknowledgmentSent = true;
+        }
+        emailDiagnostic = null;
+        lastMailDiagnostic = null;
+        smtpAuthFailureCache = null;
+      } catch (e: any) {
+        const safeDiagnostic = formatSafeSmtpDiagnostic(e);
+        emailDiagnostic = safeDiagnostic;
+        lastMailDiagnostic = safeDiagnostic;
+        const responseCode = Number(e?.responseCode || 0);
+        if (responseCode === 535 || e?.code === "EAUTH") {
+          smtpAuthFailureCache = { fingerprint: smtpFingerprint, diagnostic: safeDiagnostic };
+        }
+        console.info("[mail] Background SMTP unavailable; awaiting App Password or Gmail OAuth fallback:", safeDiagnostic);
+      }
     }
   } else if (!emailSent && isPlaceholderMailConfig(smtpUser, smtpPass) && !safeAuthToken) {
     emailDiagnostic =
@@ -883,8 +924,7 @@ async function startServer() {
     if (session?.role !== "admin") {
       return res.status(401).json({ error: "Unauthorized" });
     }
-    const smtpUser = process.env.COMPANY_EMAIL_USER?.trim();
-    const smtpPass = process.env.COMPANY_EMAIL_PASS?.trim();
+    const { user: smtpUser, pass: smtpPass } = normalizeSmtpCredentials();
     res.setHeader("Cache-Control", "no-store");
     res.json({
       leads: capturedLeads,

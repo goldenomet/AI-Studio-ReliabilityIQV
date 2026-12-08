@@ -11,7 +11,6 @@ import {
   Calendar,
   Clock,
   Globe,
-  FileText,
   ExternalLink,
   Mail,
 } from 'lucide-react';
@@ -25,9 +24,9 @@ import {
   signInWithGmail,
   createCalendarBookingEvent,
   buildBookingDateTimeWindow,
+  sendAcknowledgmentLetterViaGmail,
 } from '../lib/gmail';
 import { buildAcknowledgmentLetter, AcknowledgmentLetterContent } from '../lib/acknowledgmentLetter';
-import { AcknowledgmentLetterModal } from './AcknowledgmentLetterModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { WorkspaceConfirmDialog } from './WorkspaceConfirmDialog';
 
@@ -178,7 +177,6 @@ export const EngineeredServicesSection = ({
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [isGoogleConnecting, setIsGoogleConnecting] = useState<boolean>(false);
   const [confirmedLetter, setConfirmedLetter] = useState<AcknowledgmentLetterContent | null>(null);
-  const [showLetterModal, setShowLetterModal] = useState<boolean>(false);
   const [deliveryInfo, setDeliveryInfo] = useState<{
     acknowledgmentSent: boolean;
     emailSent: boolean;
@@ -201,6 +199,9 @@ export const EngineeredServicesSection = ({
   const [isSyncingCalendar, setIsSyncingCalendar] = useState<boolean>(false);
   const [calendarEventLink, setCalendarEventLink] = useState<string | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [showGmailConfirm, setShowGmailConfirm] = useState<boolean>(false);
+  const [isSendingGmailAck, setIsSendingGmailAck] = useState<boolean>(false);
+  const [gmailAckStatus, setGmailAckStatus] = useState<string | null>(null);
 
   React.useEffect(() => {
     const unsub = initGmailAuth(
@@ -284,6 +285,7 @@ export const EngineeredServicesSection = ({
     setFormError('');
     setCalendarEventLink(null);
     setCalendarError(null);
+    setGmailAckStatus(null);
 
     if (!selectedDate) {
       setFormError('Please select a date on the calendar by clicking it.');
@@ -327,14 +329,12 @@ export const EngineeredServicesSection = ({
 
     setIsSubmitting(true);
     try {
-      const token = googleToken || getGmailAccessToken();
       const res = await fetch('/api/lead', {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           name: snapshot.name,
@@ -343,7 +343,6 @@ export const EngineeredServicesSection = ({
           service: `${snapshot.serviceTitle} (${snapshot.duration})`,
           details: `Consultation Booking: ${snapshot.dateLabel} at ${snapshot.time} (${snapshot.timezoneLabel})\nPhone: ${snapshot.phone}\nNotes: ${snapshot.notes || 'None'}`,
           message: `Consultation Booking: ${snapshot.dateLabel} at ${snapshot.time} (${snapshot.timezoneLabel})`,
-          gmailToken: token || undefined,
           booking: {
             date: snapshot.dateIso,
             dateLabel: snapshot.dateLabel,
@@ -458,6 +457,49 @@ export const EngineeredServicesSection = ({
       setShowCalendarConfirm(false);
     } finally {
       setIsSyncingCalendar(false);
+    }
+  };
+
+  const handleOpenGmailSend = async () => {
+    setCalendarError(null);
+    setGmailAckStatus(null);
+    let token = googleToken || getGmailAccessToken();
+    if (!token) {
+      setIsGoogleConnecting(true);
+      try {
+        const res = await signInWithGmail();
+        if (!res) return;
+        token = res.accessToken;
+        setGoogleToken(res.accessToken);
+      } catch (err: any) {
+        setCalendarError(err?.message || 'Unable to connect Gmail.');
+        return;
+      } finally {
+        setIsGoogleConnecting(false);
+      }
+    }
+    setShowGmailConfirm(true);
+  };
+
+  const handleConfirmGmailSend = async () => {
+    const token = googleToken || getGmailAccessToken();
+    if (!token || !confirmedLetter) return;
+    setIsSendingGmailAck(true);
+    setCalendarError(null);
+    try {
+      await sendAcknowledgmentLetterViaGmail(token, confirmedLetter, confirmedLetter.recipientEmail);
+      setDeliveryInfo((prev) => ({
+        acknowledgmentSent: true,
+        emailSent: prev?.emailSent ?? true,
+        diagnostic: null,
+      }));
+      setGmailAckStatus(`Acknowledgment letter dispatched via Gmail to ${confirmedLetter.recipientEmail}.`);
+      setShowGmailConfirm(false);
+    } catch (err: any) {
+      setCalendarError(err?.message || 'Unable to send acknowledgment letter via Gmail.');
+      setShowGmailConfirm(false);
+    } finally {
+      setIsSendingGmailAck(false);
     }
   };
 
@@ -782,79 +824,112 @@ export const EngineeredServicesSection = ({
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="frosted-panel-elevated rounded-2xl p-5 sm:p-6 border border-emerald-400/40 space-y-4"
+                className="frosted-panel-elevated rounded-2xl p-5 sm:p-6 border border-emerald-500/35 relative overflow-hidden space-y-5"
               >
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-start gap-3.5">
-                    <div className="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                       <CheckCircle2 size={20} />
                     </div>
                     <div>
-                      <h3 className="text-sm sm:text-base font-bold text-text-primary">
-                        Session Request Confirmed — {confirmedSlotSnapshot.serviceTitle}
-                      </h3>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Calendar size={13} className="text-accent" />
-                          {confirmedSlotSnapshot.dateLabel}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                          Session Confirmed
                         </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Clock size={13} className="text-accent" />
-                          {confirmedSlotSnapshot.time} ({confirmedSlotSnapshot.duration})
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Globe size={13} className="text-accent" />
-                          {confirmedSlotSnapshot.timezoneLabel}
-                        </span>
+                        {confirmedLetter?.referenceId && (
+                          <span className="text-[11px] font-mono text-text-secondary">
+                            · {confirmedLetter.referenceId}
+                          </span>
+                        )}
                       </div>
+                      <h3 className="text-base sm:text-lg font-bold text-text-primary mt-0.5 leading-snug">
+                        {confirmedSlotSnapshot.serviceTitle}
+                      </h3>
                     </div>
                   </div>
+
                   <button
                     type="button"
                     onClick={() => onNavigate(selectedService.target)}
-                    className="text-xs font-semibold text-accent hover:underline flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg frosted-panel text-xs font-semibold text-accent hover:border-accent/50 transition-all whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
                   >
                     <span>Service Overview</span>
                     <ArrowRight size={13} />
                   </button>
                 </div>
 
-                {/* Acknowledgment Delivery Status + Google Calendar & Letter Preview Actions */}
-                <div className="pt-3 border-t border-border-subtle flex flex-col gap-3">
-                  <div className="flex items-start gap-2 text-xs text-text-secondary">
-                    <Mail size={14} className="text-accent shrink-0 mt-0.5" />
-                    <span>
-                      {deliveryInfo?.acknowledgmentSent
-                        ? `An official acknowledgment letter has been emailed to ${confirmedSlotSnapshot.email}.`
-                        : deliveryInfo?.diagnostic ||
-                          `Your booking has been logged. View your acknowledgment letter below or add this session directly to Google Calendar.`}
-                    </span>
+                {/* Structured Schedule Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="frosted-panel rounded-xl px-3.5 py-2.5 flex items-center gap-2.5">
+                    <Calendar size={15} className="text-accent shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-text-secondary">
+                        Date
+                      </div>
+                      <div className="text-xs font-semibold text-text-primary truncate">
+                        {confirmedSlotSnapshot.dateLabel}
+                      </div>
+                    </div>
                   </div>
 
+                  <div className="frosted-panel rounded-xl px-3.5 py-2.5 flex items-center gap-2.5">
+                    <Clock size={15} className="text-accent shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-text-secondary">
+                        Time
+                      </div>
+                      <div className="text-xs font-semibold text-text-primary truncate">
+                        {confirmedSlotSnapshot.time} ({confirmedSlotSnapshot.duration})
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="frosted-panel rounded-xl px-3.5 py-2.5 flex items-center gap-2.5">
+                    <Globe size={15} className="text-accent shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-text-secondary">
+                        Timezone
+                      </div>
+                      <div className="text-xs font-semibold text-text-primary truncate">
+                        {confirmedSlotSnapshot.timezoneLabel}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions Dock */}
+                <div className="pt-4 border-t border-border-subtle flex flex-col gap-3">
                   {calendarError && (
                     <p className="text-xs text-red-600 dark:text-red-400 font-medium">{calendarError}</p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {confirmedLetter && (
-                      <button
-                        type="button"
-                        onClick={() => setShowLetterModal(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl frosted-panel hover:border-accent/50 text-xs font-semibold text-text-primary transition-all cursor-pointer"
-                      >
-                        <FileText size={13} className="text-accent" />
-                        <span>View Sample Acknowledgment Letter</span>
-                      </button>
-                    )}
+                  {gmailAckStatus && (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">{gmailAckStatus}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {confirmedLetter && !deliveryInfo?.acknowledgmentSent && (
+                        <button
+                          type="button"
+                          onClick={handleOpenGmailSend}
+                          disabled={isGoogleConnecting}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl frosted-panel hover:border-accent/50 text-xs font-semibold text-accent transition-all cursor-pointer disabled:opacity-60"
+                        >
+                          <Mail size={14} />
+                          <span>Send Letter via Gmail</span>
+                        </button>
+                      )}
+                    </div>
 
                     {calendarEventLink ? (
                       <a
                         href={calendarEventLink}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-all"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-all"
                       >
-                        <CheckCircle2 size={13} />
+                        <CheckCircle2 size={14} />
                         <span>Added to Google Calendar</span>
                         <ExternalLink size={12} />
                       </a>
@@ -863,9 +938,9 @@ export const EngineeredServicesSection = ({
                         type="button"
                         onClick={handleOpenCalendarSync}
                         disabled={isGoogleConnecting}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-white text-xs font-semibold hover:brightness-110 transition-all cursor-pointer disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-white text-xs font-semibold hover:brightness-110 transition-all cursor-pointer disabled:opacity-60"
                       >
-                        <Calendar size={13} />
+                        <Calendar size={14} />
                         <span>Send Booking to Google Calendar</span>
                       </button>
                     ) : (
@@ -993,17 +1068,6 @@ export const EngineeredServicesSection = ({
         )}
       </AnimatePresence>
 
-      <AcknowledgmentLetterModal
-        isOpen={showLetterModal}
-        onClose={() => setShowLetterModal(false)}
-        letter={confirmedLetter}
-        deliveryNote={
-          deliveryInfo?.acknowledgmentSent
-            ? `Email copy dispatched to ${confirmedLetter?.recipientEmail}.`
-            : deliveryInfo?.diagnostic || null
-        }
-      />
-
       {confirmedSlotSnapshot && (
         <WorkspaceConfirmDialog
           isOpen={showCalendarConfirm}
@@ -1021,6 +1085,24 @@ export const EngineeredServicesSection = ({
           isProcessing={isSyncingCalendar}
           onConfirm={handleConfirmCalendarSync}
           onCancel={() => setShowCalendarConfirm(false)}
+        />
+      )}
+
+      {confirmedLetter && (
+        <WorkspaceConfirmDialog
+          isOpen={showGmailConfirm}
+          type="email"
+          title="Send Acknowledgment Letter via Gmail?"
+          description="Confirm dispatching the official ReliabilityIQ Ventures acknowledgment letter using your connected Gmail account."
+          details={[
+            { label: 'Recipient', value: `${confirmedLetter.recipientName} (${confirmedLetter.recipientEmail})` },
+            { label: 'Subject', value: confirmedLetter.subject },
+            { label: 'Reference', value: confirmedLetter.referenceId },
+          ]}
+          confirmLabel="Confirm & Send Email"
+          isProcessing={isSendingGmailAck}
+          onConfirm={handleConfirmGmailSend}
+          onCancel={() => setShowGmailConfirm(false)}
         />
       )}
     </motion.section>

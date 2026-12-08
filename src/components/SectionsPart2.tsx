@@ -14,12 +14,14 @@ import {
   signInWithGmail, 
   getGmailAccessToken, 
   logoutGmail, 
-  initGmailAuth 
+  initGmailAuth,
+  sendAcknowledgmentLetterViaGmail,
 } from '../lib/gmail';
 import { User } from 'firebase/auth';
 import { AcknowledgmentLetterContent, buildAcknowledgmentLetter } from '../lib/acknowledgmentLetter';
 import { AcknowledgmentLetterModal } from './AcknowledgmentLetterModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { WorkspaceConfirmDialog } from './WorkspaceConfirmDialog';
 import { MagneticGlowButton } from './MagneticGlowButton';
 import { SmartTypewriter, TextEngine, PixelSnow, TextScroll, GrainyGradient } from './Effects';
 import { ServiceDetailModal, ServiceDetail as IServiceDetail } from './ServiceDetailModal';
@@ -314,7 +316,11 @@ export const ContactSection = () => {
   const [successMessage, setSuccessMessage] = useState('Data Transmitted');
   const [deliverySubtext, setDeliverySubtext] = useState('Our engineering advisory team will respond within 24 hours.');
   const [acknowledgmentLetter, setAcknowledgmentLetter] = useState<AcknowledgmentLetterContent | null>(null);
+  const [acknowledgmentAutoSent, setAcknowledgmentAutoSent] = useState(false);
   const [showLetterModal, setShowLetterModal] = useState(false);
+  const [showGmailConfirm, setShowGmailConfirm] = useState(false);
+  const [isSendingGmailAck, setIsSendingGmailAck] = useState(false);
+  const [gmailSendError, setGmailSendError] = useState<string | null>(null);
   const [gmailUser, setGmailUser] = useState<User | null>(null);
   const [gmailToken, setGmailTokenState] = useState<string | null>(null);
   const [isGmailConnecting, setIsGmailConnecting] = useState(false);
@@ -412,18 +418,16 @@ export const ContactSection = () => {
     if (!validate()) return;
 
     setIsSubmitting(true);
+    setGmailSendError(null);
     const fullName = `${formData.firstName} ${formData.lastName}`.trim();
 
     try {
-      const token = gmailToken || getGmailAccessToken();
-
       const leadResponse = await fetch("/api/lead", {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
           "X-Requested-With": "XMLHttpRequest",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           name: fullName,
@@ -431,7 +435,6 @@ export const ContactSection = () => {
           service: formData.service,
           details: formData.details,
           message: formData.details,
-          gmailToken: token || undefined,
         }),
       });
 
@@ -445,6 +448,7 @@ export const ContactSection = () => {
           details: formData.details,
         });
       setAcknowledgmentLetter(letter);
+      setAcknowledgmentAutoSent(Boolean(resData?.acknowledgmentSent));
 
       if (resData.acknowledgmentSent) {
         setSuccessMessage("Inquiry Logged & Acknowledgment Emailed");
@@ -478,11 +482,52 @@ export const ContactSection = () => {
           details: formData.details,
         })
       );
+      setAcknowledgmentAutoSent(false);
       setSuccessMessage("Unable to Reach Server — Preview Letter");
       setDeliverySubtext("Please try submitting again or reach us directly on WhatsApp (+234 907 593 4287).");
       setIsSuccess(true);
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleOpenGmailSend = async () => {
+    setGmailSendError(null);
+    let token = gmailToken || getGmailAccessToken();
+    if (!token) {
+      setIsGmailConnecting(true);
+      try {
+        const res = await signInWithGmail();
+        if (!res) return;
+        token = res.accessToken;
+        setGmailUser(res.user);
+        setGmailTokenState(res.accessToken);
+      } catch (err: any) {
+        setGmailSendError(err?.message || 'Unable to connect Gmail.');
+        return;
+      } finally {
+        setIsGmailConnecting(false);
+      }
+    }
+    setShowGmailConfirm(true);
+  };
+
+  const handleConfirmGmailSend = async () => {
+    const token = gmailToken || getGmailAccessToken();
+    if (!token || !acknowledgmentLetter) return;
+    setIsSendingGmailAck(true);
+    setGmailSendError(null);
+    try {
+      await sendAcknowledgmentLetterViaGmail(token, acknowledgmentLetter, acknowledgmentLetter.recipientEmail);
+      setAcknowledgmentAutoSent(true);
+      setSuccessMessage("Inquiry Logged & Acknowledgment Emailed");
+      setDeliverySubtext(`A confirmation letter has been dispatched via Gmail to ${acknowledgmentLetter.recipientEmail}.`);
+      setShowGmailConfirm(false);
+    } catch (err: any) {
+      setGmailSendError(err?.message || 'Unable to send letter via Gmail.');
+      setShowGmailConfirm(false);
+    } finally {
+      setIsSendingGmailAck(false);
     }
   };
 
@@ -651,6 +696,9 @@ export const ContactSection = () => {
                           <p className="font-bold text-lg tracking-tight">{successMessage}</p>
                           <p className="text-xs text-text-secondary mt-1 max-w-md">{deliverySubtext}</p>
                         </div>
+                        {gmailSendError && (
+                          <p className="text-xs text-red-600 dark:text-red-400 font-medium">{gmailSendError}</p>
+                        )}
                         <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
                           {acknowledgmentLetter && (
                             <button
@@ -660,6 +708,17 @@ export const ContactSection = () => {
                             >
                               <FileText size={13} />
                               <span>View Sample Acknowledgment Letter</span>
+                            </button>
+                          )}
+                          {acknowledgmentLetter && !acknowledgmentAutoSent && (
+                            <button
+                              type="button"
+                              onClick={handleOpenGmailSend}
+                              disabled={isGmailConnecting}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl frosted-panel hover:border-accent/50 text-xs font-semibold text-accent transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              <Mail size={13} />
+                              <span>{isGmailConnecting ? 'Connecting...' : 'Send Letter via Gmail'}</span>
                             </button>
                           )}
                           <button
@@ -760,6 +819,24 @@ export const ContactSection = () => {
         letter={acknowledgmentLetter}
         deliveryNote={deliverySubtext}
       />
+
+      {acknowledgmentLetter && (
+        <WorkspaceConfirmDialog
+          isOpen={showGmailConfirm}
+          type="email"
+          title="Send Acknowledgment Letter via Gmail?"
+          description="Confirm dispatching the official ReliabilityIQ Ventures acknowledgment letter using your connected Gmail account."
+          details={[
+            { label: 'Recipient', value: `${acknowledgmentLetter.recipientName} (${acknowledgmentLetter.recipientEmail})` },
+            { label: 'Subject', value: acknowledgmentLetter.subject },
+            { label: 'Reference', value: acknowledgmentLetter.referenceId },
+          ]}
+          confirmLabel="Confirm & Send Email"
+          isProcessing={isSendingGmailAck}
+          onConfirm={handleConfirmGmailSend}
+          onCancel={() => setShowGmailConfirm(false)}
+        />
+      )}
     </motion.section>
   );
 };

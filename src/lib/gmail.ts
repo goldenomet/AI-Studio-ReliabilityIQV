@@ -138,6 +138,20 @@ export const logoutGmail = async () => {
   cachedAccessToken = null;
 };
 
+function throwNormalizedWorkspaceError(status: number, rawMessage?: string, fallback?: string): never {
+  const lower = (rawMessage || '').toLowerCase();
+  if (
+    status === 401 ||
+    (status === 403 && (lower.includes('insufficient') || lower.includes('scope') || lower.includes('permission')))
+  ) {
+    cachedAccessToken = null;
+    throw new Error(
+      'Google Workspace session expired or needs updated Gmail/Calendar permissions. Please click Sign in with Google again.'
+    );
+  }
+  throw new Error(rawMessage || fallback || 'Google Workspace request failed.');
+}
+
 const encodeBase64UrlUtf8 = (raw: string): string => {
   const bytes = new TextEncoder().encode(raw);
   let binary = '';
@@ -198,7 +212,7 @@ export const sendFormSubmissionViaGmail = async (
 
   if (!response.ok) {
     const errorJson = await response.json().catch(() => ({}));
-    throw new Error(errorJson.error?.message || 'Failed to dispatch email via Gmail API');
+    throwNormalizedWorkspaceError(response.status, errorJson.error?.message, 'Failed to dispatch email via Gmail API');
   }
 
   return await response.json();
@@ -251,7 +265,11 @@ export const sendAcknowledgmentLetterViaGmail = async (
 
   if (!response.ok) {
     const errorJson = await response.json().catch(() => ({}));
-    throw new Error(errorJson.error?.message || 'Failed to send acknowledgment letter via Gmail API');
+    throwNormalizedWorkspaceError(
+      response.status,
+      errorJson.error?.message,
+      'Failed to send acknowledgment letter via Gmail API'
+    );
   }
 
   return await response.json();
@@ -273,7 +291,7 @@ export const listUpcomingCalendarEvents = async (
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data?.error || 'Unable to load Google Calendar events');
+    throwNormalizedWorkspaceError(response.status, data?.error, 'Unable to load Google Calendar events');
   }
 
   return Array.isArray(data.events) ? data.events : [];
@@ -299,7 +317,7 @@ export const createCalendarBookingEvent = async (
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data?.error || 'Failed to add booking to Google Calendar');
+    throwNormalizedWorkspaceError(response.status, data?.error, 'Failed to add booking to Google Calendar');
   }
 
   return data.event;
