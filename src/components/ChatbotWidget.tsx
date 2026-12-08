@@ -100,13 +100,24 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
     setHasInteracted(true);
   };
 
+  const activeChatAbortRef = useRef<AbortController | null>(null);
+
   const handleResetChat = () => {
+    activeChatAbortRef.current?.abort();
+    activeChatAbortRef.current = null;
+    setIsLoading(false);
     setMessages([initialAssistantMessage]);
     setQuickSuggestions(DEFAULT_SUGGESTIONS);
     setShowLeadModal(false);
     setLeadSubmitted(false);
     setLeadError(null);
   };
+
+  useEffect(() => {
+    return () => {
+      activeChatAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleSend = async (textToSend?: string) => {
     const text = (typeof textToSend === 'string' ? textToSend : input).trim();
@@ -125,18 +136,32 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
     setInput('');
     setIsLoading(true);
 
+    // Exclude static initial greeting and keep clean user-first conversational history
+    const apiConversation = updated
+      .filter((m) => m.id !== 'msg-init' && !m.isError && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const controller = new AbortController();
+    activeChatAbortRef.current = controller;
+    let didTimeout = false;
+    const timeoutId = window.setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, 55000);
+
     try {
       const token = getGmailAccessToken();
       const res = await fetch('/api/chat', {
         method: 'POST',
         credentials: 'include',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          messages: updated.map((m) => ({ role: m.role, content: m.content })),
+          messages: apiConversation,
           gmailToken: token || undefined,
         }),
       });
@@ -164,12 +189,18 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
         }
       ]);
     } catch (err: any) {
+      if (err?.name === 'AbortError' && !didTimeout) {
+        return;
+      }
+      const messageText = didTimeout
+        ? "That request took longer than expected. Please retry or use the consultation booking form below."
+        : err?.message || "Unable to connect to ReliabilityIQ AI right now. You can retry or submit a consultation request directly below.";
       setMessages(prev => [
         ...prev,
         {
           id: `ai-err-${Date.now()}`,
           role: 'assistant',
-          content: err?.message || "Unable to connect to ReliabilityIQ AI right now. You can retry or submit a consultation request directly below.",
+          content: messageText,
           isError: true,
           retryPrompt: text,
           suggestBooking: true,
@@ -177,6 +208,10 @@ export const ChatbotWidget = ({ isMenuOpen = false }: { isMenuOpen?: boolean }) 
         }
       ]);
     } finally {
+      window.clearTimeout(timeoutId);
+      if (activeChatAbortRef.current === controller) {
+        activeChatAbortRef.current = null;
+      }
       setIsLoading(false);
     }
   };

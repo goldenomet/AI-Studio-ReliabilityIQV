@@ -11,11 +11,25 @@ import {
   Calendar,
   Clock,
   Globe,
+  FileText,
+  ExternalLink,
+  Mail,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSectionFlow } from './SectionFlow';
 import { ClockTimePicker } from './ClockTimePicker';
 import { TimezoneSearchSelect, getAllCountryTimezones } from './TimezoneSearchSelect';
+import {
+  getGmailAccessToken,
+  initGmailAuth,
+  signInWithGmail,
+  createCalendarBookingEvent,
+  buildBookingDateTimeWindow,
+} from '../lib/gmail';
+import { buildAcknowledgmentLetter, AcknowledgmentLetterContent } from '../lib/acknowledgmentLetter';
+import { AcknowledgmentLetterModal } from './AcknowledgmentLetterModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { WorkspaceConfirmDialog } from './WorkspaceConfirmDialog';
 
 interface ServiceOption {
   id: string;
@@ -161,6 +175,40 @@ export const EngineeredServicesSection = ({
   const [formError, setFormError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [bookingConfirmed, setBookingConfirmed] = useState<boolean>(false);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [isGoogleConnecting, setIsGoogleConnecting] = useState<boolean>(false);
+  const [confirmedLetter, setConfirmedLetter] = useState<AcknowledgmentLetterContent | null>(null);
+  const [showLetterModal, setShowLetterModal] = useState<boolean>(false);
+  const [deliveryInfo, setDeliveryInfo] = useState<{
+    acknowledgmentSent: boolean;
+    emailSent: boolean;
+    diagnostic: string | null;
+  } | null>(null);
+  const [confirmedSlotSnapshot, setConfirmedSlotSnapshot] = useState<{
+    serviceTitle: string;
+    duration: string;
+    dateIso: string;
+    dateLabel: string;
+    time: string;
+    timezone: string;
+    timezoneLabel: string;
+    name: string;
+    email: string;
+    phone: string;
+    notes: string;
+  } | null>(null);
+  const [showCalendarConfirm, setShowCalendarConfirm] = useState<boolean>(false);
+  const [isSyncingCalendar, setIsSyncingCalendar] = useState<boolean>(false);
+  const [calendarEventLink, setCalendarEventLink] = useState<string | null>(null);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    const unsub = initGmailAuth(
+      (_user, token) => setGoogleToken(token),
+      () => setGoogleToken(null)
+    );
+    return () => unsub();
+  }, []);
 
   const selectedService =
     SERVICE_OPTIONS.find((s) => s.id === selectedServiceId) || SERVICE_OPTIONS[0];
@@ -234,6 +282,8 @@ export const EngineeredServicesSection = ({
   const handleBookNow = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setCalendarEventLink(null);
+    setCalendarError(null);
 
     if (!selectedDate) {
       setFormError('Please select a date on the calendar by clicking it.');
@@ -256,28 +306,158 @@ export const EngineeredServicesSection = ({
       return;
     }
 
+    const dateIso = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(selectedDate.getDate()).padStart(2, '0')}`;
+
+    const snapshot = {
+      serviceTitle: selectedService.title,
+      duration: selectedService.duration,
+      dateIso,
+      dateLabel: formattedSelectedDate,
+      time: selectedTime,
+      timezone,
+      timezoneLabel: selectedTimezoneLabel,
+      name: details.name.trim(),
+      email: details.email.trim(),
+      phone: details.phone.trim(),
+      notes: details.notes.trim(),
+    };
+
     setIsSubmitting(true);
     try {
-      await fetch('/api/lead', {
+      const token = googleToken || getGmailAccessToken();
+      const res = await fetch('/api/lead', {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          name: details.name.trim(),
-          email: details.email.trim(),
-          service: `${selectedService.title} (${selectedService.duration})`,
-          details: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${selectedTimezoneLabel})\nPhone: ${details.phone.trim()}\nNotes: ${details.notes.trim() || 'None'}`,
-          message: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${selectedTimezoneLabel})`,
+          name: snapshot.name,
+          email: snapshot.email,
+          phone: snapshot.phone,
+          service: `${snapshot.serviceTitle} (${snapshot.duration})`,
+          details: `Consultation Booking: ${snapshot.dateLabel} at ${snapshot.time} (${snapshot.timezoneLabel})\nPhone: ${snapshot.phone}\nNotes: ${snapshot.notes || 'None'}`,
+          message: `Consultation Booking: ${snapshot.dateLabel} at ${snapshot.time} (${snapshot.timezoneLabel})`,
+          gmailToken: token || undefined,
+          booking: {
+            date: snapshot.dateIso,
+            dateLabel: snapshot.dateLabel,
+            time: snapshot.time,
+            timezone: snapshot.timezone,
+            duration: snapshot.duration,
+          },
         }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const fallbackLetter = buildAcknowledgmentLetter({
+        name: snapshot.name,
+        email: snapshot.email,
+        phone: snapshot.phone,
+        service: `${snapshot.serviceTitle} (${snapshot.duration})`,
+        details: snapshot.notes || `Consultation booked for ${snapshot.dateLabel} at ${snapshot.time}.`,
+        bookingDateLabel: snapshot.dateLabel,
+        bookingTime: snapshot.time,
+        bookingTimezone: snapshot.timezoneLabel,
+        bookingDuration: snapshot.duration,
+      });
+
+      setConfirmedSlotSnapshot(snapshot);
+      setConfirmedLetter(data?.acknowledgmentLetter || fallbackLetter);
+      setDeliveryInfo({
+        acknowledgmentSent: Boolean(data?.acknowledgmentSent),
+        emailSent: Boolean(data?.emailSent),
+        diagnostic: data?.emailDiagnostic || null,
       });
       setBookingConfirmed(true);
     } catch {
+      setConfirmedSlotSnapshot(snapshot);
+      setConfirmedLetter(
+        buildAcknowledgmentLetter({
+          name: snapshot.name,
+          email: snapshot.email,
+          phone: snapshot.phone,
+          service: `${snapshot.serviceTitle} (${snapshot.duration})`,
+          details: snapshot.notes || `Consultation booked for ${snapshot.dateLabel} at ${snapshot.time}.`,
+          bookingDateLabel: snapshot.dateLabel,
+          bookingTime: snapshot.time,
+          bookingTimezone: snapshot.timezoneLabel,
+          bookingDuration: snapshot.duration,
+        })
+      );
+      setDeliveryInfo({
+        acknowledgmentSent: false,
+        emailSent: false,
+        diagnostic: 'Network issue during submission; preview your acknowledgment letter below.',
+      });
       setBookingConfirmed(true);
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleOpenCalendarSync = async () => {
+    setCalendarError(null);
+    let token = googleToken || getGmailAccessToken();
+    if (!token) {
+      setIsGoogleConnecting(true);
+      try {
+        const res = await signInWithGmail();
+        if (!res) return;
+        token = res.accessToken;
+        setGoogleToken(res.accessToken);
+      } catch (err: any) {
+        setCalendarError(err?.message || 'Unable to connect Google Calendar.');
+        return;
+      } finally {
+        setIsGoogleConnecting(false);
+      }
+    }
+    setShowCalendarConfirm(true);
+  };
+
+  const handleConfirmCalendarSync = async () => {
+    const token = googleToken || getGmailAccessToken();
+    if (!token || !confirmedSlotSnapshot) return;
+    setIsSyncingCalendar(true);
+    setCalendarError(null);
+    try {
+      const windowTimes = buildBookingDateTimeWindow({
+        bookingDate: confirmedSlotSnapshot.dateIso,
+        bookingTime: confirmedSlotSnapshot.time,
+        durationText: confirmedSlotSnapshot.duration,
+        timeZone: confirmedSlotSnapshot.timezone,
+      });
+
+      const created = await createCalendarBookingEvent(token, {
+        summary: `ReliabilityIQ Consultation: ${confirmedSlotSnapshot.serviceTitle} (${confirmedSlotSnapshot.name})`,
+        description: [
+          `Service: ${confirmedSlotSnapshot.serviceTitle} (${confirmedSlotSnapshot.duration})`,
+          `Client: ${confirmedSlotSnapshot.name}`,
+          `Email: ${confirmedSlotSnapshot.email}`,
+          `Phone: ${confirmedSlotSnapshot.phone}`,
+          `Notes: ${confirmedSlotSnapshot.notes || 'None'}`,
+          ``,
+          `Booked via ReliabilityIQ Ventures (info@reliabilityiqventures.com)`,
+        ].join('\n'),
+        startDateTime: windowTimes.startDateTime,
+        endDateTime: windowTimes.endDateTime,
+        timeZone: windowTimes.timeZone,
+        attendeeEmail: confirmedSlotSnapshot.email,
+        attendeeName: confirmedSlotSnapshot.name,
+      });
+
+      setCalendarEventLink(created?.htmlLink || 'https://calendar.google.com');
+      setShowCalendarConfirm(false);
+    } catch (err: any) {
+      setCalendarError(err?.message || 'Unable to add event to Google Calendar.');
+      setShowCalendarConfirm(false);
+    } finally {
+      setIsSyncingCalendar(false);
     }
   };
 
@@ -597,45 +777,106 @@ export const EngineeredServicesSection = ({
               </motion.p>
             )}
 
-            {bookingConfirmed && (
+            {bookingConfirmed && confirmedSlotSnapshot && (
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="frosted-panel-elevated rounded-2xl p-5 sm:p-6 border border-emerald-400/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                className="frosted-panel-elevated rounded-2xl p-5 sm:p-6 border border-emerald-400/40 space-y-4"
               >
-                <div className="flex items-start gap-3.5">
-                  <div className="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <CheckCircle2 size={20} />
-                  </div>
-                  <div>
-                    <h3 className="text-sm sm:text-base font-bold text-text-primary">
-                      Session Request Confirmed — {selectedService.title}
-                    </h3>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Calendar size={13} className="text-accent" />
-                        {formattedSelectedDate}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <Clock size={13} className="text-accent" />
-                        {selectedTime} ({selectedService.duration})
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <Globe size={13} className="text-accent" />
-                        {selectedTimezoneLabel}
-                      </span>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <CheckCircle2 size={20} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm sm:text-base font-bold text-text-primary">
+                        Session Request Confirmed — {confirmedSlotSnapshot.serviceTitle}
+                      </h3>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar size={13} className="text-accent" />
+                          {confirmedSlotSnapshot.dateLabel}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Clock size={13} className="text-accent" />
+                          {confirmedSlotSnapshot.time} ({confirmedSlotSnapshot.duration})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Globe size={13} className="text-accent" />
+                          {confirmedSlotSnapshot.timezoneLabel}
+                        </span>
+                      </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(selectedService.target)}
+                    className="text-xs font-semibold text-accent hover:underline flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Service Overview</span>
+                    <ArrowRight size={13} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate(selectedService.target)}
-                  className="text-xs font-semibold text-accent hover:underline flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>Service Overview</span>
-                  <ArrowRight size={13} />
-                </button>
+
+                {/* Acknowledgment Delivery Status + Google Calendar & Letter Preview Actions */}
+                <div className="pt-3 border-t border-border-subtle flex flex-col gap-3">
+                  <div className="flex items-start gap-2 text-xs text-text-secondary">
+                    <Mail size={14} className="text-accent shrink-0 mt-0.5" />
+                    <span>
+                      {deliveryInfo?.acknowledgmentSent
+                        ? `An official acknowledgment letter has been emailed to ${confirmedSlotSnapshot.email}.`
+                        : deliveryInfo?.diagnostic ||
+                          `Your booking has been logged. View your acknowledgment letter below or add this session directly to Google Calendar.`}
+                    </span>
+                  </div>
+
+                  {calendarError && (
+                    <p className="text-xs text-red-600 dark:text-red-400 font-medium">{calendarError}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {confirmedLetter && (
+                      <button
+                        type="button"
+                        onClick={() => setShowLetterModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl frosted-panel hover:border-accent/50 text-xs font-semibold text-text-primary transition-all cursor-pointer"
+                      >
+                        <FileText size={13} className="text-accent" />
+                        <span>View Sample Acknowledgment Letter</span>
+                      </button>
+                    )}
+
+                    {calendarEventLink ? (
+                      <a
+                        href={calendarEventLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-all"
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>Added to Google Calendar</span>
+                        <ExternalLink size={12} />
+                      </a>
+                    ) : googleToken ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenCalendarSync}
+                        disabled={isGoogleConnecting}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-white text-xs font-semibold hover:brightness-110 transition-all cursor-pointer disabled:opacity-60"
+                      >
+                        <Calendar size={13} />
+                        <span>Send Booking to Google Calendar</span>
+                      </button>
+                    ) : (
+                      <GoogleSignInButton
+                        onClick={handleOpenCalendarSync}
+                        disabled={isGoogleConnecting}
+                        label={isGoogleConnecting ? 'Connecting Google...' : 'Add to Google Calendar'}
+                      />
+                    )}
+                  </div>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
@@ -751,6 +992,37 @@ export const EngineeredServicesSection = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <AcknowledgmentLetterModal
+        isOpen={showLetterModal}
+        onClose={() => setShowLetterModal(false)}
+        letter={confirmedLetter}
+        deliveryNote={
+          deliveryInfo?.acknowledgmentSent
+            ? `Email copy dispatched to ${confirmedLetter?.recipientEmail}.`
+            : deliveryInfo?.diagnostic || null
+        }
+      />
+
+      {confirmedSlotSnapshot && (
+        <WorkspaceConfirmDialog
+          isOpen={showCalendarConfirm}
+          type="calendar"
+          title="Add Consultation to Google Calendar?"
+          description="Confirm creating this consultation appointment on your connected Google Calendar."
+          details={[
+            { label: 'Event', value: `ReliabilityIQ Consultation: ${confirmedSlotSnapshot.serviceTitle}` },
+            { label: 'Date & Time', value: `${confirmedSlotSnapshot.dateLabel} · ${confirmedSlotSnapshot.time}` },
+            { label: 'Timezone', value: confirmedSlotSnapshot.timezoneLabel },
+            { label: 'Duration', value: confirmedSlotSnapshot.duration },
+            { label: 'Invitee', value: `${confirmedSlotSnapshot.name} (${confirmedSlotSnapshot.email})` },
+          ]}
+          confirmLabel="Confirm & Add Event"
+          isProcessing={isSyncingCalendar}
+          onConfirm={handleConfirmCalendarSync}
+          onCancel={() => setShowCalendarConfirm(false)}
+        />
+      )}
     </motion.section>
   );
 };

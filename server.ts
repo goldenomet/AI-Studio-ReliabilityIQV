@@ -2,9 +2,10 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "path";
 import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import nodemailer from "nodemailer";
 import { RELIABILITY_IQ_SYSTEM_INSTRUCTION } from "./server/knowledgeBase";
+import { buildAcknowledgmentLetter, AcknowledgmentLetterContent } from "./src/lib/acknowledgmentLetter";
 
 // Server-side signing secret for HMAC-SHA256 cookies (env or ephemeral CSPRNG)
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
@@ -15,6 +16,7 @@ const COOKIE_ADMIN = "riq_admin_session";
 
 // In-memory scrypt hash when ADMIN_PASSCODE env var is not configured
 let bootstrappedAdminHash: string | null = null;
+let lastMailDiagnostic: string | null = null;
 
 interface CookiePreferences {
   necessary: true;
@@ -32,6 +34,12 @@ interface CapturedLeadRecord {
   date: string;
   source: "chat" | "form";
   deliveredViaGmail: boolean;
+  acknowledgmentSent?: boolean;
+  bookingDate?: string;
+  bookingDateLabel?: string;
+  bookingTime?: string;
+  bookingTimezone?: string;
+  bookingDuration?: string;
 }
 
 // In-memory store for captured leads in the preview environment
@@ -231,7 +239,9 @@ function verifySameOriginRequest(req: Request, res: Response, next: NextFunction
     .toLowerCase();
 
   const normalizeHost = (host: string) =>
-    host.replace(/^127\.0\.0\.1(:|$)/, "localhost$1");
+    host
+      .replace(/^127\.0\.0\.1(:|$)/, "localhost$1")
+      .replace(/:(80|443)$/, "");
 
   const expectedHost = normalizeHost(expectedRaw);
 
@@ -291,6 +301,75 @@ const isValidPhone = (value?: string) => {
   return digits.length >= 7 && digits.length <= 18;
 };
 
+function isPlaceholderMailConfig(user?: string, pass?: string): boolean {
+  if (!user || !pass) return true;
+  const u = user.trim().toLowerCase();
+  const p = pass.trim().toLowerCase();
+  return (
+    !u ||
+    !p ||
+    u === "your_company_email@gmail.com" ||
+    p === "your_app_password" ||
+    p === "my_app_password"
+  );
+}
+
+function formatSafeSmtpDiagnostic(err: any): string {
+  const code = String(err?.code || "");
+  const responseCode = Number(err?.responseCode || 0);
+  const msg = String(err?.message || "").toLowerCase();
+  if (responseCode === 535 || code === "EAUTH" || msg.includes("username and password not accepted") || msg.includes("invalid login")) {
+    return "SMTP authentication failed (535). Please update COMPANY_EMAIL_PASS in Settings > Secrets with a valid 16-character Gmail App Password for COMPANY_EMAIL_USER.";
+  }
+  if (code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ESOCKET") {
+    return `SMTP connection blocked or unreachable (${code}). Sign in with Google Workspace in the Admin dashboard to dispatch emails via the Gmail API.`;
+  }
+  return `SMTP dispatch error${code ? ` (${code})` : ""}: check COMPANY_EMAIL_USER and COMPANY_EMAIL_PASS in Settings > Secrets.`;
+}
+
+function encodeMimeAlternativeEmail({
+  to,
+  replyTo,
+  subject,
+  plainText,
+  html,
+}: {
+  to: string;
+  replyTo?: string;
+  subject: string;
+  plainText: string;
+  html: string;
+}): string {
+  const boundary = `riq_alt_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+  const raw = [
+    `To: ${sanitizeHeaderText(to, 200)}`,
+    ...(replyTo ? [`Reply-To: ${sanitizeHeaderText(replyTo, 200)}`] : []),
+    `Subject: ${sanitizeHeaderText(subject, 200)}`,
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    ``,
+    `--${boundary}`,
+    `Content-Type: text/plain; charset="UTF-8"`,
+    `Content-Transfer-Encoding: 8bit`,
+    ``,
+    plainText,
+    ``,
+    `--${boundary}`,
+    `Content-Type: text/html; charset="UTF-8"`,
+    `Content-Transfer-Encoding: 8bit`,
+    ``,
+    html,
+    ``,
+    `--${boundary}--`,
+  ].join("\r\n");
+
+  return Buffer.from(raw, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
 async function dispatchLeadRecord({
   name,
   email,
@@ -299,6 +378,8 @@ async function dispatchLeadRecord({
   details,
   source,
   clientAuthToken,
+  skipAdminGmailRelay = false,
+  booking,
 }: {
   name?: string;
   email?: string;
@@ -307,13 +388,36 @@ async function dispatchLeadRecord({
   details?: string;
   source: "chat" | "form";
   clientAuthToken?: string;
-}) {
+  skipAdminGmailRelay?: boolean;
+  booking?: {
+    date?: string;
+    dateLabel?: string;
+    time?: string;
+    timezone?: string;
+    duration?: string;
+  };
+}): Promise<{
+  lead: CapturedLeadRecord;
+  emailSent: boolean;
+  acknowledgmentSent: boolean;
+  emailDiagnostic: string | null;
+  acknowledgmentLetter: AcknowledgmentLetterContent;
+  deduplicated: boolean;
+}> {
+  const leadId = crypto.randomUUID();
+  const referenceId = `RIQ-${leadId.slice(0, 8).toUpperCase()}`;
   const contactName = sanitizeHeaderText(name, 120) || "Prospective Client";
   const cleanEmail = sanitizeHeaderText(email, 160);
   const cleanPhone = sanitizeHeaderText(phone, 40);
   const contactIdentifier = cleanEmail || (cleanPhone ? `WhatsApp/Phone: ${cleanPhone}` : "not-provided");
   const serviceName = sanitizeHeaderText(service, 120) || "General Advisory";
   const cleanDetails = sanitizeBodyText(details, 3000) || "No specific details provided.";
+
+  const cleanBookingDate = booking?.date ? sanitizeHeaderText(booking.date, 20) : undefined;
+  const cleanBookingDateLabel = booking?.dateLabel ? sanitizeHeaderText(booking.dateLabel, 80) : undefined;
+  const cleanBookingTime = booking?.time ? sanitizeHeaderText(booking.time, 30) : undefined;
+  const cleanBookingTimezone = booking?.timezone ? sanitizeHeaderText(booking.timezone, 80) : undefined;
+  const cleanBookingDuration = booking?.duration ? sanitizeHeaderText(booking.duration, 40) : undefined;
 
   const formDetails = [
     cleanDetails,
@@ -323,6 +427,20 @@ async function dispatchLeadRecord({
     .filter(Boolean)
     .join("\n\n");
 
+  const acknowledgmentLetter = buildAcknowledgmentLetter({
+    referenceId,
+    name: contactName,
+    email: cleanEmail || contactIdentifier,
+    phone: cleanPhone,
+    service: serviceName,
+    details: cleanDetails,
+    submittedAt: new Date().toISOString(),
+    bookingDateLabel: cleanBookingDateLabel,
+    bookingTime: cleanBookingTime,
+    bookingTimezone: cleanBookingTimezone,
+    bookingDuration: cleanBookingDuration,
+  });
+
   // Deduplicate identical recent captures from chat turns
   const duplicate = capturedLeads.find(
     (item) =>
@@ -331,92 +449,174 @@ async function dispatchLeadRecord({
       Date.now() - new Date(item.date).getTime() < 5 * 60 * 1000
   );
   if (duplicate) {
-    return { lead: duplicate, emailSent: duplicate.deliveredViaGmail, deduplicated: true };
+    return {
+      lead: duplicate,
+      emailSent: duplicate.deliveredViaGmail,
+      acknowledgmentSent: Boolean(duplicate.acknowledgmentSent),
+      emailDiagnostic: lastMailDiagnostic,
+      acknowledgmentLetter,
+      deduplicated: true,
+    };
   }
 
-  let emailSent = false;
+  let emailSent = skipAdminGmailRelay;
+  let acknowledgmentSent = false;
+  let emailDiagnostic: string | null = null;
   const safeAuthToken = sanitizeHeaderText(clientAuthToken, 2048);
 
-  // 1. Direct Gmail API dispatch if OAuth token is provided
+  // 1. Direct Gmail API dispatch if Google OAuth token is provided
   if (safeAuthToken) {
     try {
-      const safeSubject = sanitizeHeaderText(
-        `[${source === "chat" ? "AI Chat Lead" : "Form Submission"}] New Inquiry from ${contactName}`,
-        200
-      );
+      if (!skipAdminGmailRelay) {
+        const safeSubject = sanitizeHeaderText(
+          `[${source === "chat" ? "AI Chat Lead" : "Form Submission"}] New Inquiry from ${contactName}`,
+          200
+        );
 
-      const rawEmail = [
-        `To: info@reliabilityiqventures.com`,
-        `Subject: ${safeSubject}`,
-        `Content-Type: text/plain; charset="UTF-8"`,
-        `Content-Transfer-Encoding: 7bit`,
-        ``,
-        `NEW LEAD CAPTURED VIA ${source === "chat" ? "RELIABILITYIQ AI CHAT" : "WEBSITE FORM"}`,
-        `=========================================`,
-        `Name: ${contactName}`,
-        `Contact: ${contactIdentifier}`,
-        ...(cleanPhone ? [`Phone / WhatsApp: ${cleanPhone}`] : []),
-        `Service Stream: ${serviceName}`,
-        `Submission Date: ${new Date().toLocaleString()}`,
-        ``,
-        `REQUIREMENTS & BRIEF:`,
-        cleanDetails,
-        ``,
-        `=========================================`,
-        `Delivered via ReliabilityIQ Ventures platform.`,
-      ].join("\r\n");
+        const rawEmail = [
+          `To: info@reliabilityiqventures.com`,
+          `Subject: ${safeSubject}`,
+          `Content-Type: text/plain; charset="UTF-8"`,
+          `Content-Transfer-Encoding: 7bit`,
+          ``,
+          `NEW LEAD CAPTURED VIA ${source === "chat" ? "RELIABILITYIQ AI CHAT" : "WEBSITE FORM"}`,
+          `=========================================`,
+          `Reference ID: ${referenceId}`,
+          `Name: ${contactName}`,
+          `Contact: ${contactIdentifier}`,
+          ...(cleanPhone ? [`Phone / WhatsApp: ${cleanPhone}`] : []),
+          `Service Stream: ${serviceName}`,
+          ...(cleanBookingDateLabel && cleanBookingTime
+            ? [`Requested Slot: ${cleanBookingDateLabel} at ${cleanBookingTime} (${cleanBookingTimezone || "UTC"})`]
+            : []),
+          `Submission Date: ${new Date().toLocaleString()}`,
+          ``,
+          `REQUIREMENTS & BRIEF:`,
+          cleanDetails,
+          ``,
+          `=========================================`,
+          `Delivered via ReliabilityIQ Ventures platform.`,
+        ].join("\r\n");
 
-      const base64Url = Buffer.from(rawEmail)
-        .toString("base64")
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
+        const base64Url = Buffer.from(rawEmail, "utf8")
+          .toString("base64")
+          .replace(/\+/g, "-")
+          .replace(/\//g, "_")
+          .replace(/=+$/, "");
 
-      const gmailRes = await fetch("https://gmail.googleapis.com/v1/users/me/messages/send", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${safeAuthToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ raw: base64Url }),
-      });
+        const gmailRes = await fetch("https://gmail.googleapis.com/v1/users/me/messages/send", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${safeAuthToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw: base64Url }),
+        });
 
-      if (gmailRes.ok) {
-        emailSent = true;
-      } else {
-        const errJson = await gmailRes.json().catch(() => ({}));
-        console.error("Gmail API Error:", errJson);
+        if (gmailRes.ok) {
+          emailSent = true;
+        } else {
+          const errJson = await gmailRes.json().catch(() => ({}));
+          emailDiagnostic = `Gmail API dispatch failed: ${errJson?.error?.message || gmailRes.status}`;
+          console.error("Gmail API Error:", errJson);
+        }
       }
-    } catch (gmailErr) {
+
+      // Send client acknowledgment letter via active Google OAuth token
+      if (cleanEmail && isValidEmail(cleanEmail)) {
+        const ackBase64Url = encodeMimeAlternativeEmail({
+          to: cleanEmail,
+          replyTo: "info@reliabilityiqventures.com",
+          subject: acknowledgmentLetter.subject,
+          plainText: acknowledgmentLetter.plainText,
+          html: acknowledgmentLetter.html,
+        });
+
+        const ackGmailRes = await fetch("https://gmail.googleapis.com/v1/users/me/messages/send", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${safeAuthToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw: ackBase64Url }),
+        });
+
+        if (ackGmailRes.ok) {
+          acknowledgmentSent = true;
+        } else {
+          const ackErrJson = await ackGmailRes.json().catch(() => ({}));
+          console.warn("Gmail API client acknowledgment failed:", ackErrJson);
+        }
+      }
+    } catch (gmailErr: any) {
+      emailDiagnostic = `Gmail dispatch exception: ${gmailErr?.message || "Unknown error"}`;
       console.error("Failed to proxy Gmail dispatch:", gmailErr);
     }
   }
 
-  // 2. Fallback Nodemailer if SMTP credentials are provided
-  if (!emailSent && process.env.COMPANY_EMAIL_USER && process.env.COMPANY_EMAIL_PASS) {
+  // 2. Server SMTP (Nodemailer) dispatch for Admin notification + Client Acknowledgment Letter
+  const smtpUser = process.env.COMPANY_EMAIL_USER?.trim();
+  const smtpPass = process.env.COMPANY_EMAIL_PASS?.trim();
+  if (!isPlaceholderMailConfig(smtpUser, smtpPass) && (!emailSent || (cleanEmail && isValidEmail(cleanEmail) && !acknowledgmentSent))) {
     try {
       const transporter = nodemailer.createTransport({
         service: "gmail",
         auth: {
-          user: process.env.COMPANY_EMAIL_USER,
-          pass: process.env.COMPANY_EMAIL_PASS,
+          user: smtpUser,
+          pass: smtpPass,
         },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 12000,
       });
 
-      await transporter.sendMail({
-        from: process.env.COMPANY_EMAIL_USER,
-        to: "info@reliabilityiqventures.com",
-        subject: sanitizeHeaderText(`[ReliabilityIQ ${source === "chat" ? "AI Lead" : "Inquiry"}] ${contactName}`, 200),
-        text: `You have received a new lead (${source})!\n\nName: ${contactName}\nContact: ${contactIdentifier}\nService: ${serviceName}\n\nDetails:\n${formDetails}`,
-      });
-      emailSent = true;
-    } catch (e) {
-      console.warn("SMTP email dispatch failed:", e);
+      const adminRecipients = Array.from(
+        new Set(
+          ["info@reliabilityiqventures.com", ...(isValidEmail(smtpUser) ? [smtpUser!] : [])]
+        )
+      ).join(", ");
+
+      if (!emailSent) {
+        await transporter.sendMail({
+          from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
+          to: adminRecipients,
+          replyTo: isValidEmail(cleanEmail) ? cleanEmail : undefined,
+          subject: sanitizeHeaderText(`[ReliabilityIQ ${source === "chat" ? "AI Lead" : "Inquiry"}] ${contactName} (${referenceId})`, 200),
+          text: `You have received a new lead (${source})!\n\nReference ID: ${referenceId}\nName: ${contactName}\nContact: ${contactIdentifier}\nService: ${serviceName}\n${
+            cleanBookingDateLabel && cleanBookingTime
+              ? `Requested Slot: ${cleanBookingDateLabel} at ${cleanBookingTime} (${cleanBookingTimezone || "UTC"})\n`
+              : ""
+          }\nDetails:\n${formDetails}`,
+        });
+        emailSent = true;
+      }
+
+      if (cleanEmail && isValidEmail(cleanEmail) && !acknowledgmentSent) {
+        await transporter.sendMail({
+          from: `"ReliabilityIQ Ventures" <${smtpUser}>`,
+          to: cleanEmail,
+          replyTo: "info@reliabilityiqventures.com",
+          subject: acknowledgmentLetter.subject,
+          text: acknowledgmentLetter.plainText,
+          html: acknowledgmentLetter.html,
+        });
+        acknowledgmentSent = true;
+      }
+      emailDiagnostic = null;
+      lastMailDiagnostic = null;
+    } catch (e: any) {
+      emailDiagnostic = formatSafeSmtpDiagnostic(e);
+      lastMailDiagnostic = emailDiagnostic;
+      console.warn("SMTP email dispatch failed:", e?.code || "", e?.responseCode || "", e?.message || e);
     }
+  } else if (!emailSent && isPlaceholderMailConfig(smtpUser, smtpPass) && !safeAuthToken) {
+    emailDiagnostic =
+      "Email credentials (COMPANY_EMAIL_USER / COMPANY_EMAIL_PASS) are not configured or use placeholder values. Update Settings > Secrets or sign in with Google in the Admin Dashboard.";
+    lastMailDiagnostic = emailDiagnostic;
   }
 
   const newLead: CapturedLeadRecord = {
-    id: crypto.randomUUID(),
+    id: leadId,
     name: contactName,
     email: contactIdentifier,
     ...(cleanPhone ? { phone: cleanPhone } : {}),
@@ -425,74 +625,52 @@ async function dispatchLeadRecord({
     date: new Date().toISOString(),
     source,
     deliveredViaGmail: emailSent,
+    acknowledgmentSent,
+    ...(cleanBookingDate ? { bookingDate: cleanBookingDate } : {}),
+    ...(cleanBookingDateLabel ? { bookingDateLabel: cleanBookingDateLabel } : {}),
+    ...(cleanBookingTime ? { bookingTime: cleanBookingTime } : {}),
+    ...(cleanBookingTimezone ? { bookingTimezone: cleanBookingTimezone } : {}),
+    ...(cleanBookingDuration ? { bookingDuration: cleanBookingDuration } : {}),
   };
   capturedLeads.push(newLead);
 
-  return { lead: newLead, emailSent, deduplicated: false };
+  return {
+    lead: newLead,
+    emailSent,
+    acknowledgmentSent,
+    emailDiagnostic,
+    acknowledgmentLetter,
+    deduplicated: false,
+  };
 }
 
-async function generateWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+// Helper to extract optional <riq_meta>{...}</riq_meta> payload from model response
+function parseAdvisorResponse(rawText: string): {
+  reply: string;
+  meta: Record<string, any> | null;
+} {
+  const metaRegex = /<riq_meta>\s*([\s\S]*?)\s*<\/riq_meta>/i;
+  const match = rawText.match(metaRegex);
+  const cleanReply = rawText.replace(metaRegex, "").trim();
+  if (!match?.[1]) {
+    // Fallback if model returned raw JSON anyway
     try {
-      return await fn();
-    } catch (err: any) {
-      lastError = err;
-      const status = err?.status || err?.code;
-      const isTransient = status === 429 || status === 503 || status === 500;
-      if (!isTransient || attempt === maxRetries) {
-        throw err;
+      const asJson = JSON.parse(rawText);
+      if (asJson && typeof asJson === "object" && typeof asJson.reply === "string") {
+        return { reply: asJson.reply.trim(), meta: asJson };
       }
-      await new Promise((resolve) => setTimeout(resolve, 450 * Math.pow(2, attempt)));
+    } catch {
+      // Plain markdown response
     }
+    return { reply: cleanReply, meta: null };
   }
-  throw lastError;
+  try {
+    const parsedMeta = JSON.parse(match[1]);
+    return { reply: cleanReply, meta: parsedMeta && typeof parsedMeta === "object" ? parsedMeta : null };
+  } catch {
+    return { reply: cleanReply, meta: null };
+  }
 }
-
-const CHAT_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    reply: {
-      type: Type.STRING,
-      description:
-        "Clear, knowledgeable Markdown response grounded in ReliabilityIQ Ventures services, contact details, and consultation workflow.",
-    },
-    leadCaptured: {
-      type: Type.BOOLEAN,
-      description:
-        "True ONLY when the user has provided valid contact details (email or phone/WhatsApp) AND project intent/inquiry in the conversation (and has not already been logged previously).",
-    },
-    lead: {
-      type: Type.OBJECT,
-      description: "Structured lead data extracted from the conversation.",
-      properties: {
-        name: { type: Type.STRING, description: "Prospect full name or first name if shared." },
-        email: { type: Type.STRING, description: "Valid email address shared by the user, else empty string." },
-        phone: { type: Type.STRING, description: "Phone or WhatsApp number shared by the user, else empty string." },
-        company: { type: Type.STRING, description: "Company or organization name if shared, else empty string." },
-        service: { type: Type.STRING, description: "Closest ReliabilityIQ service stream." },
-        summary: { type: Type.STRING, description: "Concise summary of user goals, timeline, and requirements." },
-        preferredSlot: { type: Type.STRING, description: "Preferred consultation date/time/timezone if mentioned." },
-      },
-      required: ["name", "email", "phone", "company", "service", "summary", "preferredSlot"],
-    },
-    leadStage: {
-      type: Type.STRING,
-      description: "One of: exploring, qualifying, ready_for_contact, captured",
-    },
-    suggestBookingModal: {
-      type: Type.BOOLEAN,
-      description:
-        "True when the user wants a consultation, quote, or contact follow-up and has not yet shared contact details in chat.",
-    },
-    followUpSuggestions: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: "2 to 3 concise follow-up suggestion chips (max 5 words each).",
-    },
-  },
-  required: ["reply", "leadCaptured", "lead", "leadStage", "suggestBookingModal", "followUpSuggestions"],
-};
 
 async function startServer() {
   const app = express();
@@ -705,8 +883,16 @@ async function startServer() {
     if (session?.role !== "admin") {
       return res.status(401).json({ error: "Unauthorized" });
     }
+    const smtpUser = process.env.COMPANY_EMAIL_USER?.trim();
+    const smtpPass = process.env.COMPANY_EMAIL_PASS?.trim();
     res.setHeader("Cache-Control", "no-store");
-    res.json({ leads: capturedLeads });
+    res.json({
+      leads: capturedLeads,
+      mailHealth: {
+        smtpConfigured: !isPlaceholderMailConfig(smtpUser, smtpPass),
+        lastDiagnostic: lastMailDiagnostic,
+      },
+    });
   });
 
   // ---------------- AI Chat & Lead Capture Endpoints ----------------
@@ -726,44 +912,158 @@ async function startServer() {
         });
       }
 
-      // Trim to most recent 18 turns & cap message lengths
-      const recentMessages = messages.slice(-18).map((msg: any) => ({
-        role: msg?.role === "assistant" ? "model" : "user",
-        parts: [{ text: sanitizeBodyText(msg?.content, 4000) }],
-      }));
-
-      const response = await generateWithRetry(() =>
-        ai.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: recentMessages,
-          config: {
-            systemInstruction: RELIABILITY_IQ_SYSTEM_INSTRUCTION,
-            responseMimeType: "application/json",
-            responseSchema: CHAT_RESPONSE_SCHEMA,
-          },
-        })
-      );
-
-      const rawText = (response.text ?? "").trim();
-      let parsed: any = null;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        return res.json({
-          text: rawText || "Thank you for reaching out to ReliabilityIQ Ventures. How can we help with your project?",
-          leadCaptured: false,
-          leadStage: "exploring",
-          suggestBookingModal: false,
-          followUpSuggestions: ["Explore Services", "Book Consultation", "WhatsApp Team"],
-        });
+      // Normalize conversation turns for Gemini:
+      // 1) Keep most recent 18 non-empty turns
+      // 2) Drop leading assistant/model turns (Gemini requires contents to start with a user turn)
+      // 3) Merge consecutive same-role messages so turns strictly alternate user <-> model
+      const normalizedContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+      for (const msg of messages.slice(-18)) {
+        const cleanText = sanitizeBodyText(msg?.content, 4000);
+        if (!cleanText) continue;
+        const role: "user" | "model" =
+          msg?.role === "assistant" || msg?.role === "model" ? "model" : "user";
+        if (normalizedContents.length === 0 && role === "model") {
+          continue;
+        }
+        const prev = normalizedContents[normalizedContents.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts.push({ text: cleanText });
+        } else {
+          normalizedContents.push({ role, parts: [{ text: cleanText }] });
+        }
       }
 
+      if (normalizedContents.length === 0) {
+        return res.status(400).json({ error: "Please enter a message before sending." });
+      }
+
+      const CHAT_TIMEOUT_MS = 45000;
+      const PER_ATTEMPT_TIMEOUT_MS = 22000;
+      const chatAbortController = new AbortController();
+      let timedOut = false;
+      const overallTimeoutHandle = setTimeout(() => {
+        timedOut = true;
+        chatAbortController.abort();
+      }, CHAT_TIMEOUT_MS);
+
+      const onClientDisconnect = () => {
+        if (!res.writableEnded) {
+          chatAbortController.abort();
+        }
+      };
+      res.on("close", onClientDisconnect);
+
+      const candidateModels = [
+        { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL },
+        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW },
+      ] as const;
+
+      let rawText = "";
+      let lastModelError: any = null;
+
+      try {
+        for (let i = 0; i < candidateModels.length; i++) {
+          if (chatAbortController.signal.aborted) break;
+          const candidate = candidateModels[i];
+          const attemptController = new AbortController();
+          let attemptTimedOut = false;
+
+          const abortAttemptFromParent = () => attemptController.abort();
+          chatAbortController.signal.addEventListener("abort", abortAttemptFromParent, { once: true });
+          const attemptTimer = setTimeout(() => {
+            attemptTimedOut = true;
+            attemptController.abort();
+          }, PER_ATTEMPT_TIMEOUT_MS);
+
+          try {
+            const stream = await ai.models.generateContentStream({
+              model: candidate.model,
+              contents: normalizedContents,
+              config: {
+                abortSignal: attemptController.signal,
+                systemInstruction: RELIABILITY_IQ_SYSTEM_INSTRUCTION,
+                maxOutputTokens: 900,
+                thinkingConfig: {
+                  thinkingLevel: candidate.thinkingLevel,
+                },
+              },
+            });
+
+            let streamed = "";
+            for await (const chunk of stream) {
+              if (attemptController.signal.aborted) break;
+              if (chunk.text) streamed += chunk.text;
+            }
+            if (!streamed.trim()) {
+              throw new Error(`Empty response stream from ${candidate.model}`);
+            }
+            rawText = streamed.trim();
+            lastModelError = null;
+            break;
+          } catch (err: any) {
+            if (attemptTimedOut && !chatAbortController.signal.aborted) {
+              const stepTimeoutErr = new Error(`${candidate.model} timed out`);
+              (stepTimeoutErr as any).status = 504;
+              lastModelError = stepTimeoutErr;
+            } else {
+              lastModelError = err;
+            }
+
+            const status = Number(lastModelError?.status || lastModelError?.code);
+            // Stop immediately on auth / invalid request errors or client disconnect
+            if (chatAbortController.signal.aborted || status === 400 || status === 403) {
+              break;
+            }
+            const canFailover =
+              i < candidateModels.length - 1 &&
+              (status === 429 || status === 500 || status === 503 || status === 504 || !status);
+            if (!canFailover) {
+              break;
+            }
+            console.warn(
+              `Primary model ${candidate.model} unavailable (${status || lastModelError?.message || "error"}), failing over to ${candidateModels[i + 1].model}.`
+            );
+          } finally {
+            clearTimeout(attemptTimer);
+            chatAbortController.signal.removeEventListener("abort", abortAttemptFromParent);
+          }
+        }
+
+        if (!rawText) {
+          if (timedOut) {
+            const timeoutErr = new Error("AI Advisor response timed out");
+            (timeoutErr as any).status = 504;
+            throw timeoutErr;
+          }
+          throw lastModelError || new Error("No response from AI model");
+        }
+      } finally {
+        clearTimeout(overallTimeoutHandle);
+        res.off("close", onClientDisconnect);
+      }
+
+      const { reply: parsedReply, meta: parsed } = parseAdvisorResponse(rawText);
+      const replyText =
+        parsedReply ||
+        "Thank you for reaching out to ReliabilityIQ Ventures. How can I assist with your infrastructure or automation goals?";
+
       const extracted = parsed?.lead || {};
-      const hasReachableContact = isValidEmail(extracted.email) || isValidPhone(extracted.phone);
+      const recentUserText = normalizedContents
+        .filter((turn) => turn.role === "user")
+        .map((turn) => turn.parts.map((p) => p.text).join(" "))
+        .join(" ");
+      const fallbackEmailMatch = recentUserText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+      const resolvedEmail = isValidEmail(extracted.email)
+        ? extracted.email
+        : isValidEmail(fallbackEmailMatch?.[0])
+          ? fallbackEmailMatch?.[0]
+          : undefined;
+      const resolvedPhone = isValidPhone(extracted.phone) ? extracted.phone : undefined;
+      const hasReachableContact = Boolean(resolvedEmail || resolvedPhone);
       let savedLeadRecord: CapturedLeadRecord | null = null;
       let emailSent = false;
 
-      if (parsed?.leadCaptured && hasReachableContact) {
+      if ((parsed?.leadCaptured || parsed?.leadStage === "captured") && hasReachableContact) {
         const bearer = req.headers.authorization?.startsWith("Bearer ")
           ? req.headers.authorization.slice(7).trim()
           : "";
@@ -778,8 +1078,8 @@ async function startServer() {
 
         const result = await dispatchLeadRecord({
           name: extracted.name,
-          email: extracted.email,
-          phone: extracted.phone,
+          email: resolvedEmail,
+          phone: resolvedPhone,
           service: extracted.service,
           details: summaryParts || "Captured directly during ReliabilityIQ AI chat.",
           source: "chat",
@@ -795,16 +1095,14 @@ async function startServer() {
         : [];
 
       res.json({
-        text:
-          parsed?.reply ||
-          "Thank you for contacting ReliabilityIQ Ventures. How can I assist with your infrastructure or automation goals?",
+        text: replyText,
         leadCaptured: Boolean(savedLeadRecord),
         emailSent,
         capturedLead: savedLeadRecord
           ? {
               name: savedLeadRecord.name,
-              email: isValidEmail(extracted.email) ? sanitizeHeaderText(extracted.email, 160) : undefined,
-              phone: isValidPhone(extracted.phone) ? sanitizeHeaderText(extracted.phone, 40) : undefined,
+              email: resolvedEmail ? sanitizeHeaderText(resolvedEmail, 160) : undefined,
+              phone: resolvedPhone ? sanitizeHeaderText(resolvedPhone, 40) : undefined,
               service: savedLeadRecord.service,
               summary: sanitizeBodyText(extracted.summary || savedLeadRecord.message, 400),
             }
@@ -817,16 +1115,29 @@ async function startServer() {
             : ["99.99% Web Ops", "AI Automations", "Book Consultation"],
       });
     } catch (error: any) {
-      console.error("Error in chat endpoint:", error);
+      if (req.aborted && error?.name === "AbortError") {
+        return;
+      }
       const status = Number(error?.status || error?.code);
+      if (status === 504 || error?.name === "AbortError") {
+        console.warn("Chat endpoint request timed out or aborted.");
+        if (!res.headersSent) {
+          return res.status(504).json({
+            error:
+              "AI Advisor took too long to respond. Please try sending your question again or book a consultation directly.",
+          });
+        }
+        return;
+      }
+      console.error("Error in chat endpoint:", status || "", error?.message || error);
       if (status === 400 || status === 403) {
         return res.status(status).json({
           error:
             "Unable to authenticate with the AI service. Please verify the API key in Settings > Secrets.",
         });
       }
-      if (status === 429) {
-        return res.status(429).json({
+      if (status === 429 || status === 503) {
+        return res.status(status).json({
           error:
             "AI Advisor is experiencing high demand right now. Please try again in a moment or book a consultation directly.",
         });
@@ -839,7 +1150,18 @@ async function startServer() {
 
   app.post("/api/lead", leadLimiter, verifySameOriginRequest, async (req, res) => {
     try {
-      const { name, email, phone, message, details, service, gmailToken, source } = req.body || {};
+      const {
+        name,
+        email,
+        phone,
+        message,
+        details,
+        service,
+        gmailToken,
+        source,
+        skipAdminGmailRelay,
+        booking,
+      } = req.body || {};
 
       const hasValidContact = isValidEmail(email) || isValidPhone(phone);
       const cleanName = sanitizeHeaderText(name, 120);
@@ -862,19 +1184,140 @@ async function startServer() {
         details: details || message,
         source: source === "chat" ? "chat" : "form",
         clientAuthToken,
+        skipAdminGmailRelay: Boolean(skipAdminGmailRelay),
+        booking: booking && typeof booking === "object" ? booking : undefined,
       });
 
       res.json({
         success: true,
         emailSent: result.emailSent,
         deliveredViaGmail: result.emailSent,
-        message: result.emailSent
-          ? "Form submission delivered directly to info@reliabilityiqventures.com!"
-          : "Lead captured successfully in platform database.",
+        acknowledgmentSent: result.acknowledgmentSent,
+        emailDiagnostic: result.emailDiagnostic,
+        acknowledgmentLetter: result.acknowledgmentLetter,
+        lead: result.lead,
+        message: result.acknowledgmentSent
+          ? "Consultation logged and acknowledgment letter emailed to client."
+          : result.emailSent
+            ? "Form submission delivered directly to info@reliabilityiqventures.com!"
+            : "Lead captured in platform database (SMTP/Gmail dispatch pending configuration).",
       });
     } catch (error) {
       console.error("Error capturing lead:", error);
       res.status(500).json({ error: "Failed to capture lead" });
+    }
+  });
+
+  // ---------------- Google Calendar Proxy Endpoints (Bearer OAuth Token) ----------------
+
+  app.get("/api/calendar/events", cookieLimiter, verifySameOriginRequest, async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Missing Google Calendar authorization token." });
+      }
+
+      const timeMin = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const calUrl = new URL("https://www.googleapis.com/calendar/v3/calendars/primary/events");
+      calUrl.searchParams.set("timeMin", timeMin);
+      calUrl.searchParams.set("singleEvents", "true");
+      calUrl.searchParams.set("orderBy", "startTime");
+      calUrl.searchParams.set("maxResults", "15");
+
+      const gRes = await fetch(calUrl.toString(), {
+        headers: { Authorization: authHeader },
+      });
+      const data = await gRes.json().catch(() => ({}));
+      if (!gRes.ok) {
+        return res.status(gRes.status).json({
+          error: data?.error?.message || "Failed to retrieve Google Calendar events.",
+        });
+      }
+
+      return res.json({ events: Array.isArray(data.items) ? data.items : [] });
+    } catch (err: any) {
+      console.error("Calendar GET error:", err?.message || err);
+      return res.status(500).json({ error: "Unable to connect to Google Calendar API." });
+    }
+  });
+
+  app.post("/api/calendar/events", leadLimiter, verifySameOriginRequest, async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Missing Google Calendar authorization token." });
+      }
+
+      const {
+        summary,
+        description,
+        startDateTime,
+        endDateTime,
+        timeZone,
+        attendeeEmail,
+        attendeeName,
+      } = req.body || {};
+
+      const cleanSummary = sanitizeHeaderText(summary, 200);
+      if (!cleanSummary || !startDateTime || !endDateTime) {
+        return res.status(400).json({ error: "Event summary, start time, and end time are required." });
+      }
+
+      const cleanTimeZone = sanitizeHeaderText(timeZone, 80) || "Africa/Lagos";
+      const eventPayload: Record<string, any> = {
+        summary: cleanSummary,
+        description: sanitizeBodyText(description, 4000),
+        start: {
+          dateTime: String(startDateTime),
+          timeZone: cleanTimeZone,
+        },
+        end: {
+          dateTime: String(endDateTime),
+          timeZone: cleanTimeZone,
+        },
+        reminders: {
+          useDefault: false,
+          overrides: [
+            { method: "email", minutes: 24 * 60 },
+            { method: "popup", minutes: 30 },
+          ],
+        },
+      };
+
+      if (isValidEmail(attendeeEmail)) {
+        eventPayload.attendees = [
+          {
+            email: sanitizeHeaderText(attendeeEmail, 160),
+            ...(attendeeName ? { displayName: sanitizeHeaderText(attendeeName, 120) } : {}),
+          },
+        ];
+      }
+
+      const calEndpoint = new URL("https://www.googleapis.com/calendar/v3/calendars/primary/events");
+      if (eventPayload.attendees) {
+        calEndpoint.searchParams.set("sendUpdates", "all");
+      }
+
+      const gRes = await fetch(calEndpoint.toString(), {
+        method: "POST",
+        headers: {
+          Authorization: authHeader,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(eventPayload),
+      });
+
+      const data = await gRes.json().catch(() => ({}));
+      if (!gRes.ok) {
+        return res.status(gRes.status).json({
+          error: data?.error?.message || "Google Calendar rejected the event request.",
+        });
+      }
+
+      return res.json({ success: true, event: data });
+    } catch (err: any) {
+      console.error("Calendar POST error:", err?.message || err);
+      return res.status(500).json({ error: "Unable to create Google Calendar event." });
     }
   });
 

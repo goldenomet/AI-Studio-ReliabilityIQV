@@ -33,7 +33,7 @@ export const RELIABILITY_IQ_KNOWLEDGE_BASE = `
    - Cross-system enterprise roadmap combining engineering, spatial data, AI tooling, and dedicated delivery leadership.
 
 === BOOKING & ENGAGEMENT RULES ===
-- Consultation timezones supported on the Services page scheduler: WAT (Lagos), GMT (London), EST, CST, CET. Slots run 9:00 am – 5:00 pm.
+- Consultation scheduling on the Services page supports all worldwide country/IANA timezones (with search by country, city, or UTC offset) and an interactive analog/digital clock picker for manual date and time selection (slots run 9:00 am – 5:00 pm).
 - Response SLA: Our engineering advisory team responds to inquiries within 24 hours (or faster via WhatsApp).
 - Pricing Policy: All engagements are custom-scoped based on technical requirements, timeline, and integrations — NEVER invent fake fixed dollar/naira prices; instead explain what factors shape scope and offer a consultation/quote.
 `;
@@ -62,6 +62,11 @@ YOUR CORE OBJECTIVES:
        - "ready_for_contact": asking for pricing, quote, booking, or consultation without contact info yet
        - "captured": contact details + intent captured
      * Always provide 2–3 short, actionable \`followUpSuggestions\` (max 5 words each) tailored to the current turn.
+
+3. **Response Format**:
+   - Write your helpful Markdown reply directly first (do NOT wrap the whole response in JSON).
+   - At the very end of your message, append exactly one single-line metadata tag:
+     <riq_meta>{"leadCaptured":false,"leadStage":"exploring","suggestBookingModal":false,"followUpSuggestions":["Chip 1","Chip 2"],"lead":{"name":"","email":"","phone":"","company":"","service":"","summary":"","preferredSlot":""}}</riq_meta>
 
 ${RELIABILITY_IQ_KNOWLEDGE_BASE}
 `;

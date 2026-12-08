@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { 
   signInWithGmail, 
-  sendFormSubmissionViaGmail, 
   getGmailAccessToken, 
   logoutGmail, 
   initGmailAuth 
 } from '../lib/gmail';
 import { User } from 'firebase/auth';
+import { AcknowledgmentLetterContent, buildAcknowledgmentLetter } from '../lib/acknowledgmentLetter';
+import { AcknowledgmentLetterModal } from './AcknowledgmentLetterModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { MagneticGlowButton } from './MagneticGlowButton';
 import { SmartTypewriter, TextEngine, PixelSnow, TextScroll, GrainyGradient } from './Effects';
 import { ServiceDetailModal, ServiceDetail as IServiceDetail } from './ServiceDetailModal';
@@ -310,6 +312,9 @@ export const ContactSection = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState('Data Transmitted');
+  const [deliverySubtext, setDeliverySubtext] = useState('Our engineering advisory team will respond within 24 hours.');
+  const [acknowledgmentLetter, setAcknowledgmentLetter] = useState<AcknowledgmentLetterContent | null>(null);
+  const [showLetterModal, setShowLetterModal] = useState(false);
   const [gmailUser, setGmailUser] = useState<User | null>(null);
   const [gmailToken, setGmailTokenState] = useState<string | null>(null);
   const [isGmailConnecting, setIsGmailConnecting] = useState(false);
@@ -407,40 +412,18 @@ export const ContactSection = () => {
     if (!validate()) return;
 
     setIsSubmitting(true);
-    let sentToGmailDirectly = false;
     const fullName = `${formData.firstName} ${formData.lastName}`.trim();
 
     try {
       const token = gmailToken || getGmailAccessToken();
-      
-      // 1. Send via Client-side Gmail REST API if authenticated
-      if (token) {
-        try {
-          await sendFormSubmissionViaGmail(
-            token,
-            {
-              name: fullName,
-              email: formData.email,
-              service: formData.service,
-              details: formData.details,
-              subject: `[ReliabilityIQ] Inquiry from ${fullName}`
-            },
-            'info@reliabilityiqventures.com'
-          );
-          sentToGmailDirectly = true;
-        } catch (gErr) {
-          console.warn("Direct Gmail API dispatch failed, trying backend proxy:", gErr);
-        }
-      }
 
-      // 2. Post to backend `/api/lead`
       const leadResponse = await fetch("/api/lead", {
         method: "POST",
         credentials: "include",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
           "X-Requested-With": "XMLHttpRequest",
-          ...(token ? { "Authorization": `Bearer ${token}` } : {})
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           name: fullName,
@@ -448,26 +431,55 @@ export const ContactSection = () => {
           service: formData.service,
           details: formData.details,
           message: formData.details,
-          gmailToken: token
+          gmailToken: token || undefined,
         }),
       });
 
       const resData = await leadResponse.json().catch(() => ({}));
-      if (sentToGmailDirectly || resData.deliveredViaGmail) {
-        setSuccessMessage("Delivered Directly to Gmail Inbox");
+      const letter =
+        resData?.acknowledgmentLetter ||
+        buildAcknowledgmentLetter({
+          name: fullName,
+          email: formData.email,
+          service: formData.service,
+          details: formData.details,
+        });
+      setAcknowledgmentLetter(letter);
+
+      if (resData.acknowledgmentSent) {
+        setSuccessMessage("Inquiry Logged & Acknowledgment Emailed");
+        setDeliverySubtext(`A confirmation letter has been dispatched to ${formData.email}.`);
+      } else if (resData.emailSent || resData.deliveredViaGmail) {
+        setSuccessMessage("Delivered Directly to Team Inbox");
+        setDeliverySubtext(resData.emailDiagnostic || "Our engineering advisory team will respond within 24 hours.");
       } else {
-        setSuccessMessage("Data Transmitted & Logged");
+        setSuccessMessage("Inquiry Saved — Preview Acknowledgment Letter");
+        setDeliverySubtext(
+          resData.emailDiagnostic ||
+            "Your inquiry is logged in our system. You can view a copy of your acknowledgment letter below."
+        );
       }
 
       setIsSuccess(true);
-      setFormData({ firstName: '', lastName: '', email: gmailUser?.email || '', service: SERVICE_OPTIONS[0].title, details: '' });
-      setTimeout(() => setIsSuccess(false), 6000);
+      setFormData({
+        firstName: '',
+        lastName: '',
+        email: gmailUser?.email || '',
+        service: SERVICE_OPTIONS[0].title,
+        details: '',
+      });
     } catch (error) {
       console.error("Submission Error:", error);
-      const subject = encodeURIComponent(`Inquiry from ${fullName}`);
-      const body = encodeURIComponent(`Name: ${fullName}\nEmail: ${formData.email}\nService: ${formData.service}\nDetails: ${formData.details}`);
-      window.location.href = `mailto:info@reliabilityiqventures.com?subject=${subject}&body=${body}`;
-      setSuccessMessage("Opening Mail Client");
+      setAcknowledgmentLetter(
+        buildAcknowledgmentLetter({
+          name: fullName,
+          email: formData.email,
+          service: formData.service,
+          details: formData.details,
+        })
+      );
+      setSuccessMessage("Unable to Reach Server — Preview Letter");
+      setDeliverySubtext("Please try submitting again or reach us directly on WhatsApp (+234 907 593 4287).");
       setIsSuccess(true);
     } finally {
       setIsSubmitting(false);
@@ -521,15 +533,12 @@ export const ContactSection = () => {
                     <span className="truncate max-w-[160px]">{gmailUser.email}</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
+                  <GoogleSignInButton
                     onClick={handleConnectGmail}
                     disabled={isGmailConnecting}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/75 dark:bg-white/10 border border-border-primary text-[11px] font-medium text-text-secondary hover:text-accent transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <Mail size={12} className="text-accent" />
-                    <span>{isGmailConnecting ? 'Connecting...' : 'Autofill with Gmail'}</span>
-                  </button>
+                    label={isGmailConnecting ? 'Connecting...' : 'Sign in with Google'}
+                    className="!py-1.5 !px-3 !rounded-full !text-[11px]"
+                  />
                 )}
               </div>
               
@@ -633,14 +642,33 @@ export const ContactSection = () => {
                         initial={{ opacity: 0, scale: 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
                         exit={{ opacity: 0, scale: 1.02 }}
-                        className="w-full frosted-panel border border-emerald-400/50 text-emerald-700 dark:text-emerald-300 p-7 rounded-3xl flex flex-col items-center justify-center text-center gap-3"
+                        className="w-full frosted-panel border border-emerald-400/50 text-emerald-700 dark:text-emerald-300 p-6 sm:p-7 rounded-3xl flex flex-col items-center justify-center text-center gap-3"
                       >
                         <div className="w-14 h-14 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 rounded-full flex items-center justify-center">
                           <CheckCircle2 size={28} />
                         </div>
                         <div>
                           <p className="font-bold text-lg tracking-tight">{successMessage}</p>
-                          <p className="text-xs text-text-secondary mt-1">Our engineering advisory team will respond within 24 hours.</p>
+                          <p className="text-xs text-text-secondary mt-1 max-w-md">{deliverySubtext}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
+                          {acknowledgmentLetter && (
+                            <button
+                              type="button"
+                              onClick={() => setShowLetterModal(true)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-white text-xs font-semibold hover:brightness-110 transition-all cursor-pointer"
+                            >
+                              <FileText size={13} />
+                              <span>View Sample Acknowledgment Letter</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setIsSuccess(false)}
+                            className="px-4 py-2 rounded-xl frosted-panel text-xs font-semibold text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
+                          >
+                            Send Another Inquiry
+                          </button>
                         </div>
                       </motion.div>
                     ) : (
@@ -725,6 +753,13 @@ export const ContactSection = () => {
           </div>
         </div>
       </div>
+
+      <AcknowledgmentLetterModal
+        isOpen={showLetterModal}
+        onClose={() => setShowLetterModal(false)}
+        letter={acknowledgmentLetter}
+        deliveryNote={deliverySubtext}
+      />
     </motion.section>
   );
 };
