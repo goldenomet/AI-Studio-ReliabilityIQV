@@ -52,6 +52,7 @@ import trendingInfraImg from '@/src/assets/images/trending_infra_1787603632437.j
 
 import { ServicesSlidingGrid } from './SlidingHighlightWrapper';
 import { useSectionFlow } from './SectionFlow';
+import { SERVICE_OPTIONS } from './FeatureFlipper';
 
 export const CompetenciesSection = ({ onContact }: { onContact: () => void }) => {
   const [selectedService, setSelectedService] = useState<IServiceDetail | null>(null);
@@ -304,7 +305,7 @@ export const NarrativeSection = () => {
 
 export const ContactSection = () => {
   const { ref: contactFlowRef, style: contactFlowStyle } = useSectionFlow();
-  const [formData, setFormData] = useState({ firstName: '', lastName: '', email: '', service: 'Web Operations', details: '' });
+  const [formData, setFormData] = useState({ firstName: '', lastName: '', email: '', service: SERVICE_OPTIONS[0].title, details: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -459,7 +460,7 @@ export const ContactSection = () => {
       }
 
       setIsSuccess(true);
-      setFormData({ firstName: '', lastName: '', email: gmailUser?.email || '', service: 'Web Operations', details: '' });
+      setFormData({ firstName: '', lastName: '', email: gmailUser?.email || '', service: SERVICE_OPTIONS[0].title, details: '' });
       setTimeout(() => setIsSuccess(false), 6000);
     } catch (error) {
       console.error("Submission Error:", error);
@@ -595,11 +596,15 @@ export const ContactSection = () => {
                       onChange={handleChange}
                       className={`${inputClasses('service')} appearance-none pr-10 cursor-pointer`}
                     >
-                      <option className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]">Web Operations</option>
-                      <option className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]">AI Automations</option>
-                      <option className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]">GIS Mapping</option>
-                      <option className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]">Technical Reports</option>
-                      <option className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]">Content Studio</option>
+                      {SERVICE_OPTIONS.map((serviceOption) => (
+                        <option
+                          key={serviceOption.id}
+                          value={serviceOption.title}
+                          className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]"
+                        >
+                          {serviceOption.title}
+                        </option>
+                      ))}
                     </select>
                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-accent">
                       <ChevronDown size={18} />

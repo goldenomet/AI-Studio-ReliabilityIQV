@@ -115,6 +115,9 @@ export default function App() {
   const initialRoute = React.useMemo(() => parseRouteFromLocation(), []);
   const [currentPage, setCurrentPage] = useState(initialRoute.page);
   const [pendingSection, setPendingSection] = useState<string | null>(initialRoute.sectionId);
+  const prevPageRef = React.useRef<string>(initialRoute.page);
+  const pendingSectionRef = React.useRef<string | null>(initialRoute.sectionId);
+  pendingSectionRef.current = pendingSection;
   const [loading, setLoading] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -129,8 +132,9 @@ export default function App() {
   const handlePageChange = (pageOrCompound: string) => {
     const shortcut = SECTION_SHORTCUTS[pageOrCompound];
     if (shortcut) {
-      setCurrentPage(shortcut.page);
+      pendingSectionRef.current = shortcut.sectionId;
       setPendingSection(shortcut.sectionId);
+      setCurrentPage(shortcut.page);
       window.history.pushState(null, '', `#${shortcut.page}/${shortcut.sectionId}`);
       return;
     }
@@ -140,23 +144,27 @@ export default function App() {
       const pagePart = pageOrCompound.slice(0, slashIdx);
       const sectionPart = pageOrCompound.slice(slashIdx + 1);
       if (VALID_PAGES.has(pagePart)) {
+        const nextSection = sectionPart || null;
+        pendingSectionRef.current = nextSection;
+        setPendingSection(nextSection);
         setCurrentPage(pagePart);
-        setPendingSection(sectionPart || null);
         window.history.pushState(null, '', `#${pageOrCompound}`);
         return;
       }
     }
 
-    setCurrentPage(VALID_PAGES.has(pageOrCompound) ? pageOrCompound : 'home');
+    pendingSectionRef.current = null;
     setPendingSection(null);
+    setCurrentPage(VALID_PAGES.has(pageOrCompound) ? pageOrCompound : 'home');
     window.history.pushState(null, '', `#${pageOrCompound}`);
   };
 
   useEffect(() => {
     const handleHashChange = () => {
       const parsed = parseRouteFromLocation();
-      setCurrentPage(parsed.page);
+      pendingSectionRef.current = parsed.sectionId;
       setPendingSection(parsed.sectionId);
+      setCurrentPage(parsed.page);
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -193,35 +201,62 @@ export default function App() {
     });
   };
 
+  // Scroll to top ONLY when navigating to a new page without a section anchor
   useEffect(() => {
-    if (loading) return;
-
-    if (!pendingSection) {
+    const pageChanged = prevPageRef.current !== currentPage;
+    prevPageRef.current = currentPage;
+    if (pageChanged && !pendingSectionRef.current) {
       window.scrollTo(0, 0);
-      return;
     }
+  }, [currentPage]);
 
+  // Deep-link scroll to target section once Preloader & route transitions finish
+  useEffect(() => {
+    if (loading || !pendingSection) return;
+
+    const targetId = pendingSection;
     let attempts = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scrollToTarget = (el: HTMLElement) => {
+      const headerOffset = 88;
+      const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerOffset);
+      window.scrollTo({ top, behavior: 'smooth' });
+    };
 
     const tryScrollToSection = () => {
-      const target = document.getElementById(pendingSection);
+      const target = document.getElementById(targetId);
       if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        setPendingSection(null);
+        scrollToTarget(target);
+        // Re-align once if AnimatePresence/images settle layout shortly after
+        settleTimer = setTimeout(() => {
+          const refreshed = document.getElementById(targetId);
+          if (refreshed) {
+            const top = Math.max(0, refreshed.getBoundingClientRect().top + window.scrollY - 88);
+            if (Math.abs(window.scrollY - top) > 36) {
+              window.scrollTo({ top, behavior: 'smooth' });
+            }
+          }
+          pendingSectionRef.current = null;
+          setPendingSection(null);
+        }, 520);
         return;
       }
+
       attempts += 1;
-      if (attempts < 12) {
-        timer = setTimeout(tryScrollToSection, 120);
+      if (attempts < 20) {
+        pollTimer = setTimeout(tryScrollToSection, 100);
       } else {
+        pendingSectionRef.current = null;
         setPendingSection(null);
       }
     };
 
-    timer = setTimeout(tryScrollToSection, 260);
+    pollTimer = setTimeout(tryScrollToSection, 480);
     return () => {
-      if (timer) clearTimeout(timer);
+      if (pollTimer) clearTimeout(pollTimer);
+      if (settleTimer) clearTimeout(settleTimer);
     };
   }, [currentPage, pendingSection, loading]);
 

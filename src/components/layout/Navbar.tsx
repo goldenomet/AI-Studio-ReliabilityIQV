@@ -221,7 +221,7 @@ export const Navbar = ({
                             className="absolute left-1/2 -translate-x-1/2 top-full pt-3 z-50"
                             role="menu"
                           >
-                            <div className="w-[316px] frosted-panel-elevated rounded-2xl p-2 text-text-primary relative overflow-hidden">
+                            <div className="w-[316px] frosted-dropdown-panel rounded-2xl p-2 text-text-primary relative overflow-hidden">
                               <div className="absolute inset-0 glass-reflection" />
                               <div className="relative z-10 px-3 py-1.5 flex items-center justify-between">
                                 <span className="font-mono text-[10px] uppercase tracking-[0.18em] font-semibold text-accent">

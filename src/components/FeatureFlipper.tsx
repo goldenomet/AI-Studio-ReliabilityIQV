@@ -25,7 +25,7 @@ interface ServiceOption {
   deliverables: string[];
 }
 
-const SERVICE_OPTIONS: ServiceOption[] = [
+export const SERVICE_OPTIONS: ServiceOption[] = [
   {
     id: 'digital-platforms',
     title: 'Digital Platforms & Web Systems',
