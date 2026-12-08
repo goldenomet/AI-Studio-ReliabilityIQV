@@ -294,8 +294,7 @@ export const AdminPanel = () => {
       email: gmailUser?.email || 'client@company.com',
       phone: '+234 907 593 4287',
       service: 'Digital Platforms & Web Systems (1 hour)',
-      details:
-        'Enterprise web platform modernization, 99.99% uptime architecture review, and automated customer onboarding workflows.',
+      details: 'Enterprise web platform consultation',
       bookingDateLabel: 'Wednesday, December 16, 2026',
       bookingTime: '10:30 AM',
       bookingTimezone: 'Africa/Lagos (WAT)',

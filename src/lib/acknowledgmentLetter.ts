@@ -18,6 +18,7 @@ export interface AcknowledgmentLetterContent {
   submittedAtLabel: string;
   recipientName: string;
   recipientEmail: string;
+  recipientPhone?: string;
   serviceStream: string;
   scheduledSlotLabel: string | null;
   summaryDetails: string;
@@ -29,6 +30,7 @@ export interface AcknowledgmentLetterContent {
     tagline: string;
     email: string;
     phone: string;
+    telephoneDisplay: string;
     address: string;
     website: string;
   };
@@ -55,6 +57,7 @@ export const COMPANY_SIGNATURE = {
   tagline: "Optimizing mission-critical digital infrastructure from Lagos to the world.",
   email: "info@reliabilityiqventures.com",
   phone: "+234 907 593 4287",
+  telephoneDisplay: "+234 907 593 4287  -  +234 906 539 4605",
   address: "Ipaja District, Lagos State, Nigeria",
   website: "https://reliabilityiq.com",
 };
@@ -65,6 +68,7 @@ export function buildAcknowledgmentLetter(
   const referenceId = cleanLine(input.referenceId, 40) || `RIQ-${Date.now().toString(36).toUpperCase()}`;
   const recipientName = cleanLine(input.name, 120) || "Valued Client";
   const recipientEmail = cleanLine(input.email, 160) || "client@company.com";
+  const recipientPhone = cleanLine(input.phone, 40) || undefined;
   const serviceStream = cleanLine(input.service, 140) || "General Technical Advisory";
   const summaryDetails = String(input.details ?? "")
     .replace(/\0/g, "")
@@ -77,25 +81,28 @@ export function buildAcknowledgmentLetter(
     : submittedAtDate.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 
   const hasBookingSlot = Boolean(input.bookingDateLabel && input.bookingTime);
+  const cleanBookingDuration = cleanLine(input.bookingDuration, 40);
+  const normalizedDurationToken = cleanBookingDuration ? `(${cleanBookingDuration})` : "";
+  const serviceAlreadyHasDuration =
+    Boolean(normalizedDurationToken) && serviceStream.includes(normalizedDurationToken);
   const scheduledSlotLabel = hasBookingSlot
     ? [
         cleanLine(input.bookingDateLabel, 80),
         cleanLine(input.bookingTime, 30),
-        input.bookingDuration ? `(${cleanLine(input.bookingDuration, 40)})` : null,
+        normalizedDurationToken || null,
         input.bookingTimezone ? `— ${cleanLine(input.bookingTimezone, 80)}` : null,
       ]
         .filter(Boolean)
         .join(" ")
     : null;
 
-  const subject = `[ReliabilityIQ Ventures] Official Acknowledgment — ${serviceStream} (${referenceId})`;
+  const subjectService =
+    normalizedDurationToken && !serviceAlreadyHasDuration
+      ? `${serviceStream} ${normalizedDurationToken}`
+      : serviceStream;
+  const subject = `Official Acknowledgment — ${subjectService} (${referenceId})`;
 
   const plainTextLines = [
-    `RELIABILITYIQ VENTURES — OFFICIAL ACKNOWLEDGMENT LETTER`,
-    `Reference ID: ${referenceId}`,
-    `Date Issued: ${submittedAtLabel}`,
-    `============================================================`,
-    ``,
     `Dear ${recipientName},`,
     ``,
     `Thank you for contacting ReliabilityIQ Ventures. This letter formally acknowledges receipt of your ${
@@ -108,10 +115,8 @@ export function buildAcknowledgmentLetter(
     `Summary of Your Submission:`,
     `- Reference ID: ${referenceId}`,
     `- Service Stream: ${serviceStream}`,
-    ...(input.phone ? [`- Phone / WhatsApp: ${cleanLine(input.phone, 40)}`] : []),
-    `- Received On: ${submittedAtLabel}`,
-    `- Inquiry Notes:`,
-    `  ${summaryDetails}`,
+    ...(recipientPhone ? [`- Phone / WhatsApp: ${recipientPhone}`] : []),
+    `- Inquiry Notes: ${summaryDetails}`,
     ``,
     `Next Steps:`,
     `Our engineering advisory team is reviewing your technical requirements and will confirm calendar logistics or follow up within 24 hours. For urgent coordination, please reach us directly on WhatsApp at ${COMPANY_SIGNATURE.phone}.`,
@@ -122,7 +127,8 @@ export function buildAcknowledgmentLetter(
     `${COMPANY_SIGNATURE.team}`,
     `${COMPANY_SIGNATURE.company}`,
     `${COMPANY_SIGNATURE.tagline}`,
-    `Email: ${COMPANY_SIGNATURE.email} | WhatsApp: ${COMPANY_SIGNATURE.phone}`,
+    `Email: ${COMPANY_SIGNATURE.email} | Telephone/WhatsApp: `,
+    `${COMPANY_SIGNATURE.telephoneDisplay}`,
     `Address: ${COMPANY_SIGNATURE.address}`,
     `Web: ${COMPANY_SIGNATURE.website}`,
     `------------------------------------------------------------`,
@@ -143,9 +149,9 @@ export function buildAcknowledgmentLetter(
     <div style="padding:28px;font-size:14px;line-height:1.65;color:#1e3557;">
       <p style="margin:0 0 16px;">Dear <strong>${escapeHtml(recipientName)}</strong>,</p>
       <p style="margin:0 0 16px;">
-        Thank you for reaching out to <strong>ReliabilityIQ Ventures</strong>. We are pleased to confirm receipt of your ${
-          hasBookingSlot ? "consultation booking" : "inquiry"
-        } for <strong>${escapeHtml(serviceStream)}</strong>.
+        Thank you for contacting <strong>ReliabilityIQ Ventures</strong>. This letter formally acknowledges receipt of your ${
+          hasBookingSlot ? "consultation booking" : "project inquiry"
+        } regarding <strong>&ldquo;${escapeHtml(serviceStream)}&rdquo;</strong>.
       </p>
       ${
         scheduledSlotLabel
@@ -156,28 +162,33 @@ export function buildAcknowledgmentLetter(
           : ""
       }
       <div style="margin:0 0 20px;padding:16px;background:#f8fbff;border:1px solid #dbe7fb;border-radius:10px;">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#344e78;margin-bottom:8px;">Submission Summary</div>
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#344e78;margin-bottom:8px;">Summary of Your Submission</div>
         <p style="margin:0 0 6px;"><strong>Reference ID:</strong> ${escapeHtml(referenceId)}</p>
         <p style="margin:0 0 6px;"><strong>Service Stream:</strong> ${escapeHtml(serviceStream)}</p>
         ${
-          input.phone
-            ? `<p style="margin:0 0 6px;"><strong>Phone / WhatsApp:</strong> ${escapeHtml(cleanLine(input.phone, 40))}</p>`
+          recipientPhone
+            ? `<p style="margin:0 0 6px;"><strong>Phone / WhatsApp:</strong> ${escapeHtml(recipientPhone)}</p>`
             : ""
         }
-        <p style="margin:0;"><strong>Details:</strong><br/>${escapeHtml(summaryDetails).replace(/\n/g, "<br/>")}</p>
+        <p style="margin:0;"><strong>Inquiry Notes:</strong> ${escapeHtml(summaryDetails).replace(/\n/g, "<br/>")}</p>
       </div>
-      <p style="margin:0 0 18px;">
-        Our engineering advisory team is reviewing your request and will follow up within <strong>24 hours</strong> to confirm your session details. For immediate assistance, reply to this letter or message us on WhatsApp at <strong>${escapeHtml(COMPANY_SIGNATURE.phone)}</strong>.
-      </p>
+      <div style="margin:0 0 18px;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#0f2547;margin-bottom:4px;">Next Steps</div>
+        <p style="margin:0;">
+          Our engineering advisory team is reviewing your technical requirements and will confirm calendar logistics or follow up within <strong>24 hours</strong>. For urgent coordination, please reach us directly on WhatsApp at <strong>${escapeHtml(COMPANY_SIGNATURE.phone)}</strong>.
+        </p>
+      </div>
       <p style="margin:0;">Warm regards,</p>
     </div>
     <div style="padding:20px 28px;background:#f3f7ff;border-top:2px solid #dbe7fb;">
       <div style="font-size:14px;font-weight:800;color:#0f2547;">${escapeHtml(COMPANY_SIGNATURE.team)}</div>
       <div style="font-size:13px;font-weight:700;color:#1d6ce0;margin-top:2px;">${escapeHtml(COMPANY_SIGNATURE.company)}</div>
       <div style="font-size:12px;font-style:italic;color:#4a6491;margin-top:4px;">${escapeHtml(COMPANY_SIGNATURE.tagline)}</div>
-      <div style="font-size:12px;color:#344e78;margin-top:10px;line-height:1.6;">
-        Email: <a href="mailto:${escapeHtml(COMPANY_SIGNATURE.email)}" style="color:#1d6ce0;text-decoration:none;">${escapeHtml(COMPANY_SIGNATURE.email)}</a> &nbsp;|&nbsp; WhatsApp: ${escapeHtml(COMPANY_SIGNATURE.phone)}<br/>
-        Headquarters: ${escapeHtml(COMPANY_SIGNATURE.address)} &nbsp;|&nbsp; ${escapeHtml(COMPANY_SIGNATURE.website)}
+      <div style="font-size:12px;color:#344e78;margin-top:10px;line-height:1.65;">
+        Email: <a href="mailto:${escapeHtml(COMPANY_SIGNATURE.email)}" style="color:#1d6ce0;text-decoration:none;">${escapeHtml(COMPANY_SIGNATURE.email)}</a> &nbsp;|&nbsp; Telephone/WhatsApp:<br/>
+        ${escapeHtml(COMPANY_SIGNATURE.telephoneDisplay)}<br/>
+        Address: ${escapeHtml(COMPANY_SIGNATURE.address)}<br/>
+        Web: <a href="${escapeHtml(COMPANY_SIGNATURE.website)}" style="color:#1d6ce0;text-decoration:none;">${escapeHtml(COMPANY_SIGNATURE.website)}</a>
       </div>
     </div>
   </div>
@@ -190,6 +201,7 @@ export function buildAcknowledgmentLetter(
     submittedAtLabel,
     recipientName,
     recipientEmail,
+    ...(recipientPhone ? { recipientPhone } : {}),
     serviceStream,
     scheduledSlotLabel,
     summaryDetails,

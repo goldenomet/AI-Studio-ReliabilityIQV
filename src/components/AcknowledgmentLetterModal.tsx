@@ -112,8 +112,8 @@ export const AcknowledgmentLetterModal: React.FC<AcknowledgmentLetterModalProps>
                   </p>
                   <p className="text-text-secondary">
                     Thank you for contacting <strong className="text-text-primary">ReliabilityIQ Ventures</strong>. This letter formally acknowledges receipt of your{' '}
-                    {letter.scheduledSlotLabel ? 'consultation booking' : 'inquiry'} regarding{' '}
-                    <strong className="text-accent">{letter.serviceStream}</strong>.
+                    {letter.scheduledSlotLabel ? 'consultation booking' : 'project inquiry'} regarding{' '}
+                    <strong className="text-accent">&ldquo;{letter.serviceStream}&rdquo;</strong>.
                   </p>
 
                   {letter.scheduledSlotLabel && (
@@ -130,27 +130,38 @@ export const AcknowledgmentLetterModal: React.FC<AcknowledgmentLetterModalProps>
 
                   <div className="p-4 rounded-xl bg-sky-50/75 dark:bg-white/5 border border-border-subtle text-xs space-y-1.5">
                     <div className="font-mono uppercase tracking-wider text-[10px] font-bold text-text-secondary">
-                      Submission Summary
-                    </div>
-                    <div>
-                      <strong className="text-text-primary">Service Stream:</strong>{' '}
-                      <span className="text-text-secondary">{letter.serviceStream}</span>
+                      Summary of Your Submission
                     </div>
                     <div>
                       <strong className="text-text-primary">Reference ID:</strong>{' '}
                       <span className="text-text-secondary">{letter.referenceId}</span>
                     </div>
+                    <div>
+                      <strong className="text-text-primary">Service Stream:</strong>{' '}
+                      <span className="text-text-secondary">{letter.serviceStream}</span>
+                    </div>
+                    {letter.recipientPhone && (
+                      <div>
+                        <strong className="text-text-primary">Phone / WhatsApp:</strong>{' '}
+                        <span className="text-text-secondary">{letter.recipientPhone}</span>
+                      </div>
+                    )}
                     <div className="whitespace-pre-line">
-                      <strong className="text-text-primary">Notes:</strong>{' '}
+                      <strong className="text-text-primary">Inquiry Notes:</strong>{' '}
                       <span className="text-text-secondary">{letter.summaryDetails}</span>
                     </div>
                   </div>
 
-                  <p className="text-text-secondary">
-                    Our engineering advisory team is reviewing your specifications and will follow up within{' '}
-                    <strong className="text-text-primary">24 hours</strong> to confirm logistics. For urgent coordination, reply to this email or reach us on WhatsApp at{' '}
-                    <strong className="text-text-primary">{letter.signature.phone}</strong>.
-                  </p>
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold uppercase tracking-wider text-text-primary">
+                      Next Steps
+                    </div>
+                    <p className="text-text-secondary">
+                      Our engineering advisory team is reviewing your technical requirements and will confirm calendar logistics or follow up within{' '}
+                      <strong className="text-text-primary">24 hours</strong>. For urgent coordination, please reach us directly on WhatsApp at{' '}
+                      <strong className="text-text-primary">{letter.signature.phone}</strong>.
+                    </p>
+                  </div>
 
                   <p className="pt-1">Warm regards,</p>
                 </div>
@@ -174,11 +185,15 @@ export const AcknowledgmentLetterModal: React.FC<AcknowledgmentLetterModalProps>
                       <span>Verified Company Signature</span>
                     </div>
                   </div>
-                  <div className="mt-2.5 pt-2 border-t border-border-subtle text-[11px] text-text-secondary flex flex-wrap gap-x-4 gap-y-1">
-                    <span>Email: {letter.signature.email}</span>
-                    <span>WhatsApp: {letter.signature.phone}</span>
-                    <span>{letter.signature.address}</span>
-                    <span>{letter.signature.website}</span>
+                  <div className="mt-2.5 pt-2 border-t border-border-subtle text-[11px] text-text-secondary space-y-1">
+                    <div>
+                      Email: {letter.signature.email} &nbsp;|&nbsp; Telephone/WhatsApp:{' '}
+                      <span className="font-medium text-text-primary">{letter.signature.telephoneDisplay}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Address: {letter.signature.address}</span>
+                      <span>Web: {letter.signature.website}</span>
+                    </div>
                   </div>
                 </div>
               </div>
