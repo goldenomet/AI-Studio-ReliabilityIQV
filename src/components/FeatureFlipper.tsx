@@ -11,10 +11,11 @@ import {
   Calendar,
   Clock,
   Globe,
-  Link2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSectionFlow } from './SectionFlow';
+import { ClockTimePicker } from './ClockTimePicker';
+import { TimezoneSearchSelect, getAllCountryTimezones } from './TimezoneSearchSelect';
 
 interface ServiceOption {
   id: string;
@@ -100,26 +101,6 @@ export const SERVICE_OPTIONS: ServiceOption[] = [
   },
 ];
 
-const TIME_SLOTS = [
-  '9:00 am',
-  '10:00 am',
-  '11:00 am',
-  '12:00 pm',
-  '1:00 pm',
-  '2:00 pm',
-  '3:00 pm',
-  '4:00 pm',
-  '5:00 pm',
-];
-
-const TIMEZONES = [
-  'West Africa Time (WAT, Lagos)',
-  'Greenwich Mean Time (GMT, London)',
-  'Eastern Time (US & Canada)',
-  'Central Time (US & Canada)',
-  'Central European Time (CET)',
-];
-
 const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
 const MONTH_NAMES = [
@@ -154,15 +135,22 @@ export const EngineeredServicesSection = ({
   const [infoModalService, setInfoModalService] = useState<ServiceOption | null>(null);
   const [showPrivacyNote, setShowPrivacyNote] = useState(false);
 
+  const timezoneOptions = useMemo(() => getAllCountryTimezones(), []);
+  const defaultTimezone = useMemo(() => {
+    try {
+      const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (local && timezoneOptions.some((t) => t.value === local)) return local;
+    } catch {
+      // Ignore resolvedOptions fallback
+    }
+    return timezoneOptions.find((t) => t.value === 'Africa/Lagos')?.value || timezoneOptions[0]?.value || 'UTC';
+  }, [timezoneOptions]);
+
   const [viewMonth, setViewMonth] = useState<number>(today.getMonth());
   const [viewYear, setViewYear] = useState<number>(today.getFullYear());
-  const [selectedDate, setSelectedDate] = useState<Date>(() => {
-    const initial = new Date(today);
-    initial.setDate(today.getDate() + 1);
-    return initial;
-  });
-  const [selectedTime, setSelectedTime] = useState<string>('12:00 pm');
-  const [timezone, setTimezone] = useState<string>(TIMEZONES[0]);
+  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedTime, setSelectedTime] = useState<string | null>(null);
+  const [timezone, setTimezone] = useState<string>(defaultTimezone);
 
   const [details, setDetails] = useState({
     name: '',
@@ -173,21 +161,11 @@ export const EngineeredServicesSection = ({
   const [formError, setFormError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [bookingConfirmed, setBookingConfirmed] = useState<boolean>(false);
-  const [linkCopied, setLinkCopied] = useState<boolean>(false);
-
-  const handleCopySectionLink = async () => {
-    const shareUrl = `${window.location.origin}/#services/service-booking`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2400);
-    } catch {
-      window.location.hash = 'services/service-booking';
-    }
-  };
 
   const selectedService =
     SERVICE_OPTIONS.find((s) => s.id === selectedServiceId) || SERVICE_OPTIONS[0];
+  const selectedTimezoneLabel =
+    timezoneOptions.find((t) => t.value === timezone)?.label || timezone;
 
   const calendarCells = useMemo(() => {
     const firstDayOfMonth = new Date(viewYear, viewMonth, 1).getDay();
@@ -244,17 +222,27 @@ export const EngineeredServicesSection = ({
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate();
 
-  const formattedSelectedDate = selectedDate.toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const formattedSelectedDate = selectedDate
+    ? selectedDate.toLocaleDateString('en-US', {
+        weekday: 'short',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : '';
 
   const handleBookNow = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
+    if (!selectedDate) {
+      setFormError('Please select a date on the calendar by clicking it.');
+      return;
+    }
+    if (!selectedTime) {
+      setFormError('Please click a preferred time slot.');
+      return;
+    }
     if (!details.name.trim()) {
       setFormError('Please enter your name to complete your booking.');
       return;
@@ -281,8 +269,8 @@ export const EngineeredServicesSection = ({
           name: details.name.trim(),
           email: details.email.trim(),
           service: `${selectedService.title} (${selectedService.duration})`,
-          details: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${timezone})\nPhone: ${details.phone.trim()}\nNotes: ${details.notes.trim() || 'None'}`,
-          message: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${timezone})`,
+          details: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${selectedTimezoneLabel})\nPhone: ${details.phone.trim()}\nNotes: ${details.notes.trim() || 'None'}`,
+          message: `Consultation Booking: ${formattedSelectedDate} at ${selectedTime} (${selectedTimezoneLabel})`,
         }),
       });
       setBookingConfirmed(true);
@@ -308,19 +296,10 @@ export const EngineeredServicesSection = ({
         <form onSubmit={handleBookNow} className="space-y-11">
           {/* 1. Select Service */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div className="mb-5">
               <h2 className="text-xl sm:text-2xl font-bold text-accent tracking-tight">
                 Select Service
               </h2>
-              <button
-                type="button"
-                onClick={handleCopySectionLink}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full frosted-panel liquid-hover-sheen text-xs font-medium text-text-secondary hover:text-accent transition-colors cursor-pointer"
-                title="Copy direct link to this booking section"
-              >
-                {linkCopied ? <Check size={13} className="text-emerald-500" /> : <Link2 size={13} className="text-accent" />}
-                <span>{linkCopied ? 'Section link copied!' : 'Copy direct link'}</span>
-              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" role="radiogroup" aria-label="Select Service">
@@ -422,11 +401,22 @@ export const EngineeredServicesSection = ({
 
           {/* 2. Select Time */}
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-accent tracking-tight mb-5">
-              Select Time
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+              <h2 className="text-xl sm:text-2xl font-bold text-accent tracking-tight">
+                Select Time
+              </h2>
+              <span className="text-xs font-medium text-text-secondary">
+                {selectedDate && selectedTime
+                  ? `${formattedSelectedDate} · ${selectedTime}`
+                  : selectedDate
+                    ? `${formattedSelectedDate} · Pick time on the clock`
+                    : selectedTime
+                      ? `Click a calendar date · ${selectedTime}`
+                      : 'Click a date & set clock time'}
+              </span>
+            </div>
 
-            <div className="frosted-panel-elevated rounded-2xl overflow-hidden flex flex-col md:flex-row">
+            <div className="frosted-panel-elevated rounded-2xl overflow-visible flex flex-col md:flex-row">
               {/* Calendar Column */}
               <div className="md:w-[48%] p-5 sm:p-6 md:border-r border-border-subtle">
                 <div className="flex items-center justify-between mb-5">
@@ -465,17 +455,19 @@ export const EngineeredServicesSection = ({
                 <div className="grid grid-cols-7 gap-y-1.5 text-center">
                   {calendarCells.map(({ date, inCurrentMonth }, idx) => {
                     const isPast = date < today;
-                    const isChosen = isSameDay(date, selectedDate);
+                    const isChosen = Boolean(selectedDate && isSameDay(date, selectedDate));
                     return (
                       <div key={idx} className="flex items-center justify-center">
                         <button
                           type="button"
                           disabled={isPast}
+                          aria-pressed={isChosen}
                           onClick={() => {
-                            setSelectedDate(date);
+                            setSelectedDate((prev) => (prev && isSameDay(prev, date) ? null : date));
                             setViewMonth(date.getMonth());
                             setViewYear(date.getFullYear());
                             setBookingConfirmed(false);
+                            setFormError('');
                           }}
                           className={`w-8 h-8 rounded-full text-xs font-medium tabular-nums flex items-center justify-center transition-all ${
                             isChosen
@@ -495,58 +487,22 @@ export const EngineeredServicesSection = ({
                 </div>
               </div>
 
-              {/* Time Slots + Timezone Column */}
-              <div className="md:w-[52%] p-5 sm:p-6 flex flex-col justify-between gap-5">
-                <div className="grid grid-cols-3 gap-2.5">
-                  {TIME_SLOTS.map((slot) => {
-                    const active = slot === selectedTime;
-                    return (
-                      <button
-                        key={slot}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTime(slot);
-                          setBookingConfirmed(false);
-                        }}
-                        className={`py-2.5 px-2 rounded-lg text-xs font-semibold tabular-nums transition-all cursor-pointer ${
-                          active
-                            ? 'crystal-button !rounded-lg text-white'
-                            : 'liquid-input hover:border-accent/50 text-accent dark:text-sky-300'
-                        }`}
-                      >
-                        {slot}
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Analog Clock Time Picker + Searchable Timezone Column */}
+              <div className="md:w-[52%] p-5 sm:p-6 flex flex-col justify-between gap-4">
+                <ClockTimePicker
+                  value={selectedTime}
+                  onChange={(nextTime) => {
+                    setSelectedTime(nextTime);
+                    setBookingConfirmed(false);
+                    setFormError('');
+                  }}
+                />
 
-                {/* Timezone Selector Bar */}
-                <div className="relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl liquid-input text-xs">
-                  <Info size={14} className="text-accent shrink-0" />
-                  <span className="text-text-secondary whitespace-nowrap shrink-0">
-                    All times are in
-                  </span>
-                  <select
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    aria-label="Select timezone"
-                    className="flex-1 min-w-0 bg-transparent font-semibold text-accent dark:text-sky-300 outline-none appearance-none pr-5 cursor-pointer truncate"
-                  >
-                    {TIMEZONES.map((tz) => (
-                      <option
-                        key={tz}
-                        value={tz}
-                        className="bg-white dark:bg-[#0c1f40] text-[#0f2547] dark:text-[#f1f6ff]"
-                      >
-                        {tz}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronRight
-                    size={14}
-                    className="text-accent pointer-events-none shrink-0"
-                  />
-                </div>
+                <TimezoneSearchSelect
+                  value={timezone}
+                  options={timezoneOptions}
+                  onChange={(nextZone) => setTimezone(nextZone)}
+                />
               </div>
             </div>
           </div>
@@ -667,7 +623,7 @@ export const EngineeredServicesSection = ({
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <Globe size={13} className="text-accent" />
-                        {timezone}
+                        {selectedTimezoneLabel}
                       </span>
                     </div>
                   </div>
